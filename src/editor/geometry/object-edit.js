@@ -18,6 +18,7 @@ import { releaseSmartEndTargets, incomingEndTargetRoads } from '../../smart-road
 import { drawingRoadProfile, roadProfile, smartRoadAllowed } from '../../smart-roads/model/profile.js';
 import { connectSmartRoadCrossings } from '../../smart-roads/model/smart-topology.js';
 import { nextDrivingSide } from '../model/driving-side.js';
+import { addFeatures } from '../runtime/feature-adapter.js';
 
 const widthKeys = new Set(['widthM', 'widthPx', 'screenFloorPx', 'innerWidthRatio', 'secondaryWidthRatio']);
 
@@ -312,8 +313,10 @@ export function pasteObjects(p, clip, offset, { target = null } = {}) {
     if (!bindings.length) delete f.extensions?.detachedFrom;
   }
   for (const feature of copies) lockNewRailway(p, feature);
-  p.features.push(...copies);
-  for(const f of copies){
+  // Insert first, then keep mutating the live handles: in the layered runtime
+  // the plain copies are only templates and no longer see the stored record.
+  const inserted = addFeatures(p, copies);
+  for(const f of inserted){
     for(const target of Object.values(f.extensions?.smartEndTargets||{}))if(features.has(target.targetId)){
       target.targetId=features.get(target.targetId);
       for(const q of target.path||[]){q.x+=offset.x;q.y+=offset.y;}
@@ -334,14 +337,14 @@ export function pasteObjects(p, clip, offset, { target = null } = {}) {
       b: features.get(r.b),
       ...(r.anchor ? {anchor: { x: r.anchor.x + offset.x, y: r.anchor.y + offset.y }} : {}),
     });
-  if (target === null) return copies;
+  if (target === null) return inserted;
   const explicit = Array.isArray(clip.selection)
     ? new Set(clip.selection.map((id) => features.get(id)))
-    : new Set(copies.map((f) => f.id));
+    : new Set(inserted.map((f) => f.id));
   const sources = new Set(
-    copies.filter((f) => explicit.has(f.id) && f.extensions?.smartRoad?.enabled).map((f) => f.id),
+    inserted.filter((f) => explicit.has(f.id) && f.extensions?.smartRoad?.enabled).map((f) => f.id),
   );
-  const selectedCopies = copies.filter(
+  const selectedCopies = inserted.filter(
     (f) => explicit.has(f.id) && !smartMemberParts(f).some((part) => sources.has(part.parent)),
   );
   return transferObjects(p, selectedCopies, target, {

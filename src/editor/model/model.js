@@ -30,7 +30,9 @@ import { initializeObjectPaint } from './style-resolver.js';
 import { normalizeProjectLineStyles,normalizeLineStyle } from './line-style-schema.js';
 import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
-import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, fromLayeredProject, isLayeredProject } from './layered-schema.js';
+import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, isLayeredProject, toLayeredProject } from './layered-schema.js';
+import { runtimeProject, isRuntimeProject } from '../runtime/runtime-project.js';
+import { addFeatures } from '../runtime/feature-adapter.js';
 export const VERSION = FILE_SCHEMA_VERSION;
 export { DATA_MODEL_VERSION };
 const withCategoryDefaults = (record) => {
@@ -44,53 +46,67 @@ export const category = (id,project) => legacySVGGeometry(id)
   : categoriesById.get(id==='boundary'?boundaryCategory(8):id==='label_poi'?'custom_point':id)||projectCategory(id,project);
 export const projectCategories = project => [...categories,...projectLayerDefinitions(project)];
 export const uid = () => crypto.randomUUID();
+/**
+ * Keep the persisted layer style as the resolver baseline. This metadata is
+ * deliberately non-enumerable and never reaches the .ofmp or .style formats.
+ */
+function attachStyleBaselines(project) {
+  const display = project.extensions.display;
+  if (!Object.hasOwn(display, '__ofmpBaselineRanges'))
+    Object.defineProperty(display, '__ofmpBaselineRanges', {
+      value: display.styleRanges || {},
+      enumerable: false,
+      configurable: true,
+    });
+  if (!Object.hasOwn(display, '__ofmpBaselineStyles'))
+    Object.defineProperty(display, '__ofmpBaselineStyles', {
+      value: structuredClone(project.styles),
+      enumerable: false,
+      configurable: true,
+    });
+  return project;
+}
 export function createProject() {
   const display = structuredClone(OSM_CARTO_STYLE.display);
-  // Keep this bookkeeping out of the saved format. It lets the resolver
-  // distinguish a direct layer-paint edit on a fresh project from an
-  // intentionally replaced zoom-range table, without adding a new JSON
-  // field to the style format.
-  Object.defineProperty(display, '__ofmpBaselineRanges', {
-    value: display.styleRanges,
-    enumerable: false,
-    configurable: true,
-  });
-  Object.defineProperty(display, '__ofmpBaselineStyles', {
-    value: structuredClone(OSM_CARTO_STYLE.styles),
-    enumerable: false,
-    configurable: true,
-  });
-  return {
-    format: 'ofmp',
-    schemaVersion: VERSION,
-    dataModelVersion: DATA_MODEL_VERSION,
-    id: uid(),
-    name: '新地图',
-    coordinateSystem: { type: 'local', unit: 'm' },
-    extent: { width: 12000, height: 8000 },
-    nodes: {},
-    features: [],
-    references: [],
-    relations: [],
-    styles: structuredClone(OSM_CARTO_STYLE.styles),
-    defaults: {},
-    extensions: {
-      smartRoadModel: 3,
-      facilityCatalogVersion: 1,
-      contourCatalogVersion: 1,
-      contourColorVersion: 1,
-      placeCatalogVersion: 1,
-      display,
-      stylePolicies: structuredClone(OSM_CARTO_STYLE.policies),
-      styleTheme: structuredClone(OSM_CARTO_STYLE.theme || {}),
-    },
-  };
+  const project = runtimeProject(
+    toLayeredProject({
+      format: 'ofmp',
+      schemaVersion: VERSION,
+      dataModelVersion: DATA_MODEL_VERSION,
+      id: uid(),
+      name: '新地图',
+      coordinateSystem: { type: 'local', unit: 'm' },
+      extent: { width: 12000, height: 8000 },
+      nodes: {},
+      features: [],
+      references: [],
+      relations: [],
+      styles: structuredClone(OSM_CARTO_STYLE.styles),
+      defaults: {},
+      extensions: {
+        smartRoadModel: 3,
+        facilityCatalogVersion: 1,
+        contourCatalogVersion: 1,
+        contourColorVersion: 1,
+        placeCatalogVersion: 1,
+        display,
+        stylePolicies: structuredClone(OSM_CARTO_STYLE.policies),
+        styleTheme: structuredClone(OSM_CARTO_STYLE.theme || {}),
+      },
+    }),
+  );
+  // Keep the persisted layer style as the baseline for resolver bookkeeping.
+  return attachStyleBaselines(project);
 }
 export function validateProject(p,options={}) {
   if (p?.format === 'ofmp' && Number.isInteger(p.dataModelVersion) && p.dataModelVersion > DATA_MODEL_VERSION)
     throw Error('不支持此项目数据模型版本，请使用较新版本的 OFMP。');
-  const normalized = isLayeredProject(p) ? fromLayeredProject(p) : p;
-  return withProjectCatalog(normalized,()=>validateProjectData(normalized,options));
+  const normalized = isLayeredProject(p) ? runtimeProject(p, { normalizeRender: true }) : p;
+  const validated = withProjectCatalog(normalized,()=>validateProjectData(normalized,options));
+  // Validated projects always run on the layered model; callers editing a flat
+  // import get the migrated runtime back instead of a silently flat object.
+  if (isRuntimeProject(validated)) return validated;
+  return attachStyleBaselines(runtimeProject(toLayeredProject(validated)));
 }
 function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepair = () => {} } = {}) {
   let skipped = 0;
@@ -665,12 +681,12 @@ function addProjectFeature(p, categoryId, points, extra = {}) {
     f.spans = [{ id: uid(), kind: 'bridge', from: ids[0], to: ids.at(-1) }];
   }
   lockNewRailway(p, f);
-  p.features.push(f);
-  if(f.geometry==='line'&&isCustomObjectCategory(categoryId)&&!f.style.widthUnits&&(f.style.renderMode||f.style.widthPx!==undefined))normalizeLineStyle(f.style,f.styleRanges||[],categoryId);
-  initializeObjectPaint(p, [f]);
-  rememberEndTarget(f,points[0],true);
-  rememberEndTarget(f,points.at(-1));
-  return f;
+  const [feature] = addFeatures(p, [f]);
+  if(feature.geometry==='line'&&isCustomObjectCategory(categoryId)&&!feature.style.widthUnits&&(feature.style.renderMode||feature.style.widthPx!==undefined))normalizeLineStyle(feature.style,feature.styleRanges||[],categoryId);
+  initializeObjectPaint(p, [feature]);
+  rememberEndTarget(feature,points[0],true);
+  rememberEndTarget(feature,points.at(-1));
+  return feature;
 }
 export function intersection(a, b, c, d) {
   const cross = (x, y) => x.x * y.y - x.y * y.x;

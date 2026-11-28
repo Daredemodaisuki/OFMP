@@ -10,6 +10,7 @@ import { reverseDirection } from '../model/properties.js';
 import { localSnapWindows, spatialIndex } from './spatial-index.js';
 import { insertSmartRoadMemberNode, reflowSmartRoadMembers, syncSmartRoadTopology } from '../../smart-roads/model/member-reflow.js';
 import { suppressSmartMember, splitSmartMember } from '../../smart-roads/model/smart-member.js';
+import { addFeatures } from '../runtime/feature-adapter.js';
 export function projectSegment(q, a, b) {
   const dx = b.x - a.x,
     dy = b.y - a.y,
@@ -267,7 +268,7 @@ export function splitLineAt(p, f, nodeId) {
   if (!['line', 'polygon'].includes(f.geometry) || i <= 0 || i >= f.nodes.length - 1)
     throw Error('请选择线路中间的节点');
   const original = structuredClone(f);
-  const other = structuredClone(f);
+  let other = structuredClone(f);
   other.id = uid();
   other.nodes = f.nodes.slice(i);
   f.nodes = f.nodes.slice(0, i + 1);
@@ -282,7 +283,8 @@ export function splitLineAt(p, f, nodeId) {
     f.openPath = true;
     other.openPath = true;
   }
-  p.features.push(other);
+  // Insert before the remaining edits so they land on the layered record.
+  [other] = addFeatures(p, [other]);
   splitPlatformTrack(p, f, other, nodeId);
   if (f.geometry === 'line' && !isAdministrativeBoundary(f, p)) {
     const next = detachNode(p, other, nodeId, [f, other]);
