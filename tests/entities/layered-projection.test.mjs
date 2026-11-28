@@ -7,6 +7,11 @@ const { createProject, addFeature } = await import('../../src/editor/model/model
 const { layeredProject, createEntityIndex, findByOid, nativeEntity, osmEntity, osmRef, ofmpRef } = await import(
   '../../src/editor/entities/index.js'
 );
+const { renderFields } = await import('../../src/editor/render/entry.js');
+const { projectView, projectRefOf, projectEntity, projectDomain, projectRender } = await import(
+  '../../src/editor/api/project-api.js'
+);
+const { resolvedStyle } = await import('../../src/editor/model/style-resolver.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -179,4 +184,59 @@ test('single native lookup matches the full projection', () => {
   assert.deepEqual(nativeEntity(project, ofmpRef('guide', guide.id)), guide);
   assert.equal(nativeEntity(project, ofmpRef('text', 'missing')), null);
   assert.equal(nativeEntity(project, osmRef('way', road.id)), null);
+});
+
+test('project api addresses features by EntityRef', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]));
+  const poi = addFeature(project, 'cafe', points([10, 10]));
+  const text = addFeature(project, 'label_city', points([20, 20]), { name: '名称' });
+  const smart = addFeature(project, 'primary', points([0, 50], [100, 50]), {
+    extensions: { smartRoad: { enabled: true, mode: 'divided' } },
+  });
+
+  assert.equal(projectRefOf(road), osmRef('way', road.id));
+  assert.equal(projectRefOf(poi), osmRef('node', poi.nodes[0]));
+  assert.equal(projectRefOf(text), ofmpRef('text', text.id));
+  assert.equal(projectRefOf(smart), ofmpRef('assembly', smart.id));
+
+  assert.deepEqual(projectEntity(project, osmRef('way', road.id)).nodes, road.nodes);
+  assert.equal(projectDomain(project, osmRef('way', road.id)).category, 'street');
+  assert.ok(projectRender(project, osmRef('way', road.id)).style);
+
+  assert.deepEqual(projectRender(project, osmRef('way', 'missing')), {
+    style: {}, styleRanges: [], label: {}, display: {},
+  });
+  assert.ok(projectView(project).entities.osm.ways[road.id]);
+});
+
+test('render lookup prefers the render layer and falls back to the flat feature', () => {
+  const project = createProject();
+  const poi = addFeature(project, 'cafe', points([10, 10]));
+  const ref = projectRefOf(poi);
+
+  assert.equal(renderFields(project, poi), poi);
+  project.render = {
+    entities: {
+      [ref]: { style: { color: '#123456' }, styleRanges: [], label: {}, display: { minZoom: 5 } },
+    },
+  };
+  const fields = renderFields(project, poi);
+  assert.equal(fields.style.color, '#123456');
+  assert.equal(fields.display.minZoom, 5);
+  assert.equal(fields.category, poi.category);
+  assert.equal(fields.nodes, poi.nodes);
+});
+
+test('paint resolution reads the render layer through the lookup seam', () => {
+  const project = createProject();
+  const line = addFeature(project, 'custom_line', points([0, 0], [10, 0]));
+  project.render = {
+    entities: {
+      [projectRefOf(line)]: {
+        style: { color: '#123456' }, styleRanges: [], label: {}, display: {},
+      },
+    },
+  };
+  assert.equal(resolvedStyle(project, line).color, '#123456');
 });

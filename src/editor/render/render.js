@@ -1,7 +1,8 @@
 import { canvasColor } from '../model/style-theme.js';
 import { areaIconAnchor, areaIconVisible } from './area-icon.js';
 import { embeddedSvg } from './svg-embed.js';
-import {styleLayoutScale} from './style-zoom.js';
+import { styleLayoutScale } from './style-zoom.js';
+import { renderFields } from './entry.js';
 import {withDisplayZoom}from '../state/display-zoom.js';
 import {sharedOutlinePlan}from'./shared-outline.js';
 import {areaOutlinePaths}from'./area-outline.js';
@@ -202,7 +203,7 @@ function pieces(p, f) {
       internalStart: a > 0,
       internalEnd: b < f.nodes.length - 1,
       style: {
-        ...f.style,
+        ...renderFields(p, f).style,
         ...(a > 0 ? { startCap: 'butt' } : {}),
         ...(b < f.nodes.length - 1 ? { endCap: 'butt' } : {}),
       },
