@@ -45,6 +45,52 @@ function chainWays(entries) {
 const roleOf = (member, grouped) => (grouped ? member?.role || '' : '');
 
 /**
+ * Way 连接分量的闭合判断。
+ *
+ * 关系成员不携带方向，同一条环上的 way 可能首尾方向不一致；只比较链首/链尾
+ * 的节点会把闭合环误判为开口。这里按端点建无向图：分量内所有端点度数都为 2
+ * 才是闭合环，单个闭合 way 单独成一个闭合分量。
+ */
+function endpointComponents(entries) {
+  const adjacency = new Map();
+  const degree = new Map();
+  const closedWays = [];
+  for (const entry of entries) {
+    const first = entry.nodes[0], last = entry.nodes.at(-1);
+    if (first === last) {
+      closedWays.push(entry);
+      continue;
+    }
+    if (!adjacency.has(first)) adjacency.set(first, new Set());
+    if (!adjacency.has(last)) adjacency.set(last, new Set());
+    adjacency.get(first).add(last);
+    adjacency.get(last).add(first);
+    degree.set(first, (degree.get(first) || 0) + 1);
+    degree.set(last, (degree.get(last) || 0) + 1);
+  }
+  const seen = new Set();
+  const components = [];
+  for (const start of adjacency.keys()) {
+    if (seen.has(start)) continue;
+    const queue = [start];
+    seen.add(start);
+    const nodes = [];
+    while (queue.length) {
+      const node = queue.pop();
+      nodes.push(node);
+      for (const next of adjacency.get(node)) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+    components.push({ nodes, closed: nodes.every((node) => degree.get(node) === 2) });
+  }
+  for (const entry of closedWays) components.push({ nodes: [entry.nodes[0]], closed: true });
+  return components;
+}
+
+/**
  * Connectivity report and deterministic member order for a relation.
  *
  * Way members are grouped by role for multipolygon/boundary so inner rings can
@@ -76,12 +122,9 @@ export function relationConnectivity(project, relation, { grouped = true } = {})
   };
   for (const [role, entries] of roles) {
     const roleChains = chainWays(entries);
-    chains += roleChains.length;
-    for (const chain of roleChains) {
-      const start = chain[0].nodes[0];
-      const end = chain.at(-1).nodes.at(-1);
-      if (start !== end) openChains++;
-    }
+    const components = endpointComponents(entries);
+    chains += components.length;
+    openChains += components.filter((component) => !component.closed).length;
     for (let index = 1; index < entries.length; index++)
       if (!sharesEndpoint(entries[index - 1], entries[index])) orderBreaks++;
     orderByRole.set(role, roleChains.flat().map((entry) => entry.index));

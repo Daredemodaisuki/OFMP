@@ -9,6 +9,7 @@ import {
   isAdministrativeBoundary,
   isAdministrativePlace,
   isAdministrativeRelation,
+  isBoundaryGeometry,
   setAdminRelation,
   inheritAdministrativeRelations,
 } from "./administrative-semantics.js";
@@ -418,7 +419,7 @@ export function administrativeFaceIndex(p,place,lines=null){
 function faceRelatedGraph(p,place,index){
   const ids=administrativeBoundaryIdsForPlace(p,place.id),key=ids.slice().sort().join('|');
   if(index.relatedKey!==key){index.relatedKey=key;index.relatedIds=new Set(ids);
-    const members=ids.map(id=>index.featuresById.get(id)).filter(f=>f&&isAdministrativeBoundary(f,p));
+    const members=ids.map(id=>index.featuresById.get(id)).filter(f=>f&&isBoundaryGeometry(f));
     index.relatedGraph=graph(p,members);}
   return index.relatedGraph;
 }
@@ -491,7 +492,7 @@ export function administrativeLabelIndex(p) {
       if (!placeId || !places.has(placeId)) continue;
       for (const boundaryId of administrativeBoundaryIds(r)) {
         const boundary = byId.get(boundaryId);
-        if (!isAdministrativeBoundary(boundary, p)) continue;
+        if (!isBoundaryGeometry(boundary)) continue;
         if (!members.has(placeId)) members.set(placeId, []);
         members.get(placeId).push(boundary);
         if (!byBoundary.has(boundaryId)) byBoundary.set(boundaryId, []);

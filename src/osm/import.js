@@ -192,7 +192,10 @@ export function projectFromOsmDataset(dataset, { name = 'OSM 导入' } = {}) {
     const tags = { ...relation.tags };
     const extensions = {};
     if (tags.type === 'boundary' && tags.boundary === 'administrative') {
-      const label = members.find((member) => member.type === 'node' && member.role === 'label');
+      // 行政边界常用 label 指向地名节点；部分数据（例如 OGF 城市）只给
+      // admin_centre，两者都可以作为编辑器的地名关联。
+      const label = members.find((member) => member.type === 'node' && member.role === 'label') ||
+        members.find((member) => member.type === 'node' && member.role === 'admin_centre');
       const placeId = label ? nodeFeature.get(label.ref) : null;
       if (placeId) extensions.administrative = { placeId };
     }

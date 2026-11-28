@@ -62,6 +62,31 @@ test('closed boundary rings with a node label pass the structural checks', () =>
   assert.equal(found.includes('boundary-label-type'), false);
 });
 
+test('a closed ring whose member ways point in mixed directions is still closed', () => {
+  const { project } = fixture();
+  // a-b, c-b, c-d, e-d, a-e 首尾方向交错，但节点 id 共享，构成一个闭合环。
+  for (const [id, x, y] of [['a', 0, 0], ['b', 10, 0], ['c', 10, 10], ['d', 0, 10], ['e', -5, 5]])
+    project.nodes[id] = { x, y };
+  const node = (id) => ({ id, ...project.nodes[id] });
+  const w1 = addFeature(project, 'boundary_local', [node('a'), node('b')]);
+  const w2 = addFeature(project, 'boundary_local', [node('c'), node('b')]);
+  const w3 = addFeature(project, 'boundary_local', [node('c'), node('d')]);
+  const w4 = addFeature(project, 'boundary_local', [node('e'), node('d')]);
+  const w5 = addFeature(project, 'boundary_local', [node('a'), node('e')]);
+  project.relations.push({
+    id: 'mixed-ring',
+    type: 'boundary',
+    tags: { type: 'boundary', boundary: 'administrative', admin_level: '6' },
+    members: [
+      { type: 'node', ref: w1.nodes[0], role: 'label' },
+      ...[w1, w2, w3, w4, w5].map((way) => ({ type: 'way', ref: way.id, role: 'outer' })),
+    ],
+  });
+  const found = codes(project, 'mixed-ring');
+  assert.equal(found.includes('boundary-open-ring'), false);
+  assert.equal(found.includes('boundary-multiple-rings'), false);
+});
+
 test('turn restrictions report duplicate slots, loops and a disconnected via node', () => {
   const { project, street } = fixture();
   const other = addFeature(project, 'street', points([20, 20], [30, 30]));
