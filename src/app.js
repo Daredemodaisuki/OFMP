@@ -6131,6 +6131,43 @@ $('fileOpen').onchange = async (e) => {
   }
   e.target.value = '';
 };
+async function importOsmData() {
+  try {
+    if (window.desktop?.openProject) {
+      const result = await window.desktop.openProject(undefined, 'osm');
+      if (result && await openDesktopProject(result) && mobile) await saveAndroidLibraryProject();
+    } else $('fileOsm').click();
+  } catch (error) {
+    startScreen?.show('导入 OSM 失败：' + error.message);
+    notify('导入 OSM 失败：' + error.message);
+  }
+}
+async function importOfmpProject() {
+  try {
+    if (window.desktop?.openProject) {
+      const result = await window.desktop.openProject(undefined, 'ofmp');
+      if (result && await openDesktopProject(result) && mobile) await saveAndroidLibraryProject();
+    } else $('fileOpen').click();
+  } catch (error) {
+    startScreen?.show('打开失败：' + error.message);
+    notify('打开失败：' + error.message);
+  }
+}
+$('fileOsm').onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const diskPath = window.desktop?.filePath?.(file);
+    const result = diskPath
+      ? await window.desktop.openProject(diskPath, 'osm')
+      : { data: await file.text(), name: file.name };
+    if (result && await openDesktopProject(result) && mobile) await saveAndroidLibraryProject();
+  } catch (error) {
+    startScreen?.show('导入 OSM 失败：' + error.message);
+    notify('导入 OSM 失败：' + error.message);
+  }
+  e.target.value = '';
+};
 const importer = installImport({
   importTerrain: (name, data, importImage) => terrainImport(() => project, () => view, edit, notify, name, data, importImage),
   importProject: (file) =>
@@ -6247,11 +6284,13 @@ function openAndroidImport() {
   file.dataset.originalAccept ??= file.accept;
   androidChoice('androidImportSource', '导入来源', 'import', [
     ['saved', '从软件存档导入', 'open'],
-    ['image', '导入图片', 'image'],
-    ['file', '导入文件', 'import'],
+    ['image', '导入底图（图片 / PDF）', 'image'],
+    ['osm', '导入 OSM 数据', 'map'],
+    ['file', '导入自定义文件', 'import'],
   ], 'image', kind => {
     if (kind === 'saved') return openAndroidProjectImport();
-    file.accept = kind === 'image' ? 'image/*,.svg' : file.dataset.originalAccept;
+    if (kind === 'osm') return $('fileOsm').click();
+    file.accept = kind === 'image' ? 'image/*,.svg,.pdf,application/pdf,.tif,.tiff' : file.dataset.originalAccept;
     file.click();
   });
 }
@@ -6322,45 +6361,38 @@ function defaultOsmExportBounds() {
   const dLon = project.extent.width / (111320 * Math.max(0.01, Math.cos((lat * Math.PI) / 180)));
   return { topLeft: { lon, lat }, bottomRight: { lon: lon + dLon, lat: lat - dLat } };
 }
-function exportOsmDialog() {
-  const initial = defaultOsmExportBounds();
-  showForm({
-    id: 'osmExportDialog',
-    title: '导出 OSM',
-    submit: '导出',
-    fields: [
-      { id: 'west', label: '画布左上角经度', type: 'number', step: 'any', required: true, value: initial.topLeft.lon },
-      { id: 'north', label: '画布左上角纬度', type: 'number', step: 'any', required: true, value: initial.topLeft.lat },
-      { id: 'east', label: '画布右下角经度', type: 'number', step: 'any', required: true, value: initial.bottomRight.lon },
-      { id: 'south', label: '画布右下角纬度', type: 'number', step: 'any', required: true, value: initial.bottomRight.lat },
-    ],
-    apply(values) {
-      const topLeft = { lon: Number(values.west), lat: Number(values.north) };
-      const bottomRight = { lon: Number(values.east), lat: Number(values.south) };
-      queueMicrotask(async () => {
-        try {
-          const result = exportOsmXml(project, { topLeft, bottomRight });
-          const ok = await saveFile(filename() + '.osm', result.xml, 'application/xml');
-          if (!ok) return;
-          notify(result.warnings.length
-            ? `OSM 已导出，${result.warnings.length} 条提示（重复 oid 已重新分配）`
-            : 'OSM 已导出');
-        } catch (error) {
-          notify('导出 OSM 失败：' + error.message);
-        }
-      });
-      return true;
-    },
-  });
-}
 $('export').onclick = () => {
   if (isPlanet(project)) planetExportOptions();
   else openMapExport();
 };
 function updateExportFormatOptions() {
   const format = $('exportFormat').value;
-  $('exportImageQuality').disabled = !['jpeg', 'webp', 'pdf'].includes(format);
-  if (exportGalleryButton) exportGalleryButton.disabled = exportingMap || !['png', 'jpeg', 'webp'].includes(format);
+  const osm = format === 'osm';
+  $('exportImageQuality').disabled = osm || !['jpeg', 'webp', 'pdf'].includes(format);
+  if (exportGalleryButton) exportGalleryButton.disabled = exportingMap || osm || !['png', 'jpeg', 'webp'].includes(format);
+  for (const id of ['exportMapMode', 'exportZoom', 'exportWidth', 'exportImageQuality'])
+    $(id).closest('label').hidden = osm;
+  const layerHeading = document.querySelector('#exportDialog .export-layer-heading');
+  if (layerHeading) layerHeading.hidden = osm;
+  $('exportLayers').hidden = osm;
+  $('exportMapNote').hidden = osm;
+  $('exportOsmFields').hidden = !osm;
+  $('exportOsmNote').hidden = !osm;
+  if (osm) {
+    // 平面项目没有地理参考，先给一个按画布尺寸换算的默认范围，用户可以改成真实经纬度。
+    const initial = defaultOsmExportBounds();
+    const defaults = {
+      exportOsmWest: initial.topLeft.lon,
+      exportOsmNorth: initial.topLeft.lat,
+      exportOsmEast: initial.bottomRight.lon,
+      exportOsmSouth: initial.bottomRight.lat,
+    };
+    for (const [id, value] of Object.entries(defaults)) {
+      const input = $(id);
+      if (input && input.value === '') input.value = String(value);
+    }
+    $('exportLineColors').hidden = true;
+  } else $('exportLineColors').hidden = $('exportMapMode').value !== 'line';
 }
 $('exportFormat').addEventListener('change', updateExportFormatOptions);
 // Changing the map form can also restore its separately remembered format.
@@ -6387,15 +6419,30 @@ async function exportMap(gallery) {
   try {
     await runProgress('导出地图', async (update) => {
       const region = planetExportRegion;
+      const documentProject = planetUI?.parentProject() || project;
+      const projectPath = await window.desktop?.projectPath?.(documentProject.id);
+      const exportName = exportFileBase(documentProject, projectPath ||
+        (openedProjectFile?.id === documentProject.id ? openedProjectFile.path : ''));
+      if (format === 'osm') {
+        if (isPlanet(project)) throw Error('星球总览请先进入局部窗口后再导出 OSM');
+        const topLeft = { lon: Number($('exportOsmWest').value), lat: Number($('exportOsmNorth').value) };
+        const bottomRight = { lon: Number($('exportOsmEast').value), lat: Number($('exportOsmSouth').value) };
+        const result = exportOsmXml(project, { topLeft, bottomRight });
+        await update(60, '写出 OSM 文件');
+        const ok = await saveFile(exportName + '.osm', result.xml, 'application/xml');
+        if (ok) {
+          $('exportDialog').close();
+          notify(result.warnings.length
+            ? `OSM 已导出（非 OSM 数据可能丢失），${result.warnings.length} 条提示`
+            : 'OSM 已导出（非 OSM 数据可能丢失）');
+        }
+        return;
+      }
       const extent = region ? { width: region.box.w, height: region.box.h } : project.extent;
       const { width, height } = exportDimensions($('exportWidth').value, extent);
       const quality = Number($('exportImageQuality').value) / 100;
       if (!Number.isFinite(quality) || quality < .5 || quality > 1) throw Error('图片质量应为 50–100');
       const {mode,options}=exportDialogController.value();
-      const documentProject = planetUI?.parentProject() || project;
-      const projectPath = await window.desktop?.projectPath?.(documentProject.id);
-      const exportName = exportFileBase(documentProject, projectPath ||
-        (openedProjectFile?.id === documentProject.id ? openedProjectFile.path : ''));
       await update(15, '渲染导出地图');
       const mapProject = region ? await planetUI.prepareMapExport(region, update) : project;
       if (region) {
@@ -6987,14 +7034,14 @@ const planetOverviewUnavailable = new Set([
   'labels',
   'simplify', 'smooth', 'boolean', 'joinRoad', 'connector', 'roundabout', 'railwayDouble',
   'railwayTurnout', 'railwayPlatform', 'engineering', 'fill', 'check', 'inspector', 'relations',
-  'exportOsm',
   'interface:showShortcutHints', 'interface:showLayerBadge', 'interface:showMapCaption',
   'interface:showDrawingToolbar',
 ]);
 function runCommand(action) {
   if (mobile && action === 'import') return openAndroidImport();
   if (mobile && ['shortcuts', 'interface:showShortcutHints'].includes(action)) return;
-  if (action === 'exportOsm') return exportOsmDialog();
+  if (action === 'importOsm') return importOsmData();
+  if (action === 'importOfmp') return importOfmpProject();
   if (action === 'exportTerrain') return terrainExport(project, saveFile);
   if (isPlanet(project) && !planetUI?.isEditing?.() && planetOverviewUnavailable.has(action) &&
       !(mobile && ['paste', 'pasteInPlace'].includes(action) && nodeClipboard?.format === 'ofmp-image-clipboard')) return;

@@ -267,13 +267,16 @@ ipcMain.handle('archive-properties', (_, id, descriptors) => {
   if (!Array.isArray(descriptors) || descriptors.length > 64) throw Error('存档属性索引无效');
   return planetArchive.readProperties(id, descriptors);
 });
-ipcMain.handle('open-project', async (event, recentPath) => {
-  if(recentPath&&(typeof recentPath!=='string'||!path.isAbsolute(recentPath)||! /\.(ofmp|json|osm)$/i.test(recentPath)))throw Error('请选择地图项目文件');
+ipcMain.handle('open-project', async (event, recentPath, kind) => {
+  const extensions = kind === 'osm' ? ['osm'] : kind === 'ofmp' ? ['ofmp', 'json'] : ['ofmp', 'json', 'osm'];
+  const filterName = kind === 'osm' ? 'OSM 数据' : kind === 'ofmp' ? 'OFMP 项目' : '地图项目';
+  const allowed = new RegExp('\\.(' + extensions.join('|') + ')$', 'i');
+  if(recentPath&&(typeof recentPath!=='string'||!path.isAbsolute(recentPath)||!allowed.test(recentPath)))throw Error('请选择地图项目文件');
   const result = recentPath
     ? { canceled: false, filePaths: [recentPath] }
     : await dialog.showOpenDialog(win, {
         properties: ['openFile'],
-        filters: [{ name: '地图项目', extensions: ['ofmp', 'json', 'osm'] }],
+        filters: [{ name: filterName, extensions }],
       });
   if (result.canceled) return null;
   const file = result.filePaths[0];
