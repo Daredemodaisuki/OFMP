@@ -1,0 +1,185 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+globalThis.crypto ??= webcrypto;
+
+const { createProject, addFeature } = await import('../../src/editor/model/model.js');
+const {
+  hitRelation,
+  relationBounds,
+  relationGeometry,
+  relationLayerMarkup,
+  relationMarkup,
+  stitchChains,
+} = await import('../../src/editor/render/relation.js');
+
+function putNodes(project, entries) {
+  for (const [id, x, y] of entries) project.nodes[id] = { x, y };
+}
+
+function line(project, ids, category = 'street') {
+  return addFeature(project, category, ids.map((id) => ({ id, x: 0, y: 0 })));
+}
+
+function multipolygonFixture() {
+  const project = createProject();
+  putNodes(project, [
+    ['n1', 0, 0], ['n2', 10, 0], ['n3', 10, 10], ['n4', 0, 10],
+    ['i1', 2, 2], ['i2', 8, 2], ['i3', 8, 8], ['i4', 2, 8],
+  ]);
+  const outerA = line(project, ['n1', 'n2']);
+  const outerB = line(project, ['n2', 'n3', 'n4', 'n1']);
+  const inner = line(project, ['i1', 'i2', 'i3', 'i4', 'i1']);
+  project.relations.push({
+    id: 'mp',
+    tags: { type: 'multipolygon', natural: 'water' },
+    members: [
+      { type: 'way', ref: outerA.id, role: 'outer' },
+      { type: 'way', ref: outerB.id, role: 'outer' },
+      { type: 'way', ref: inner.id, role: 'inner' },
+    ],
+  });
+  return { project, relation: project.relations[0], outerA, outerB, inner };
+}
+
+test('stitchChains joins outer ways and reports open chains', () => {
+  assert.deepEqual(
+    stitchChains([['a', 'b'], ['b', 'c', 'd', 'a']]).rings,
+    [['a', 'b', 'c', 'd', 'a']],
+  );
+  const open = stitchChains([['a', 'b'], ['c', 'd']]);
+  assert.deepEqual(open.rings, []);
+  assert.equal(open.open.length, 2);
+});
+
+test('multipolygon geometry stitches outer ways and assigns the inner hole', () => {
+  const { project, relation } = multipolygonFixture();
+  const geometry = relationGeometry(project, relation);
+
+  assert.equal(geometry.kind, 'multipolygon');
+  assert.equal(geometry.rings.length, 1);
+  assert.deepEqual(geometry.rings[0].nodes, ['n1', 'n2', 'n3', 'n4', 'n1']);
+  assert.equal(geometry.rings[0].holes.length, 1);
+  assert.equal(geometry.error, null);
+
+  const markup = relationMarkup(project, relation, { scale: 1, selected: true });
+  assert.match(markup, /data-relation-id="mp"/);
+  assert.match(markup, /fill-rule="evenodd"/);
+  assert.equal((markup.match(/M/g) || []).length, 2, 'outer ring plus one hole subpath');
+});
+
+test('an unclosed multipolygon is reported instead of silently filled', () => {
+  const project = createProject();
+  putNodes(project, [['a', 0, 0], ['b', 5, 0]]);
+  const way = line(project, ['a', 'b']);
+  project.relations.push({
+    id: 'open',
+    tags: { type: 'multipolygon' },
+    members: [{ type: 'way', ref: way.id, role: 'outer' }],
+  });
+
+  const geometry = relationGeometry(project, project.relations[0]);
+  assert.equal(geometry.rings.length, 0);
+  assert.equal(geometry.open.length, 1);
+  assert.equal(geometry.error, 'no-outer');
+  assert.match(relationMarkup(project, project.relations[0], { scale: 1 }), /polyline/);
+});
+
+test('boundary relations render dashed member ways and their label node', () => {
+  const project = createProject();
+  putNodes(project, [['a', 0, 0], ['b', 10, 0], ['c', 10, 10]]);
+  const way = line(project, ['a', 'b', 'c'], 'boundary_local');
+  putNodes(project, [['label', 2, 2]]);
+  project.relations.push({
+    id: 'admin',
+    tags: { type: 'boundary', boundary: 'administrative', admin_level: '8', name: '青屿市' },
+    members: [
+      { type: 'way', ref: way.id, role: 'outer' },
+      { type: 'node', ref: 'label', role: 'label' },
+    ],
+  });
+
+  const geometry = relationGeometry(project, project.relations[0]);
+  assert.equal(geometry.kind, 'path');
+  assert.deepEqual(geometry.paths[0].nodes, ['a', 'b', 'c']);
+  assert.equal(geometry.points[0].role, 'label');
+
+  const markup = relationMarkup(project, project.relations[0], { scale: 1 });
+  assert.match(markup, /polyline/);
+  assert.match(markup, /stroke-dasharray/);
+  assert.match(markup, /<circle[^>]*cx="2"/);
+  assert.match(markup, />青屿市<\/text>/);
+});
+
+test('legacy administrative relations render through their derived members', () => {
+  const project = createProject();
+  const place = addFeature(project, 'custom_text', [{ x: 1, y: 1 }], { name: '地名' });
+  const boundary = addFeature(project, 'boundary_local', [
+    { x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 5 }, { x: 0, y: 5 }, { x: 0, y: 0 },
+  ]);
+  project.relations.push({
+    id: 'legacy',
+    type: 'administrative-boundary',
+    a: place.id,
+    b: boundary.id,
+  });
+
+  const geometry = relationGeometry(project, project.relations[0]);
+  assert.equal(geometry.kind, 'path');
+  assert.equal(geometry.paths.length, 1);
+  assert.equal(geometry.points.length, 1);
+  assert.match(relationMarkup(project, project.relations[0], { scale: 1 }), /data-relation-id="legacy"/);
+});
+
+test('route order and restriction via markers follow member roles', () => {
+  const project = createProject();
+  putNodes(project, [['a', 0, 0], ['b', 10, 0], ['c', 20, 0]]);
+  const first = line(project, ['a', 'b']);
+  const second = line(project, ['b', 'c']);
+  project.relations.push({
+    id: 'route',
+    tags: { type: 'route', route: 'bus' },
+    members: [
+      { type: 'way', ref: first.id, role: '' },
+      { type: 'node', ref: 'b', role: 'stop' },
+      { type: 'way', ref: second.id, role: '' },
+    ],
+  });
+  const route = relationGeometry(project, project.relations[0]);
+  assert.deepEqual(route.paths.map((path) => path.nodes), [['a', 'b'], ['b', 'c']]);
+
+  project.relations.push({
+    id: 'turn',
+    tags: { type: 'restriction', restriction: 'no_left_turn' },
+    members: [
+      { type: 'way', ref: first.id, role: 'from' },
+      { type: 'node', ref: 'b', role: 'via' },
+      { type: 'way', ref: second.id, role: 'to' },
+    ],
+  });
+  const turn = relationGeometry(project, project.relations[1]);
+  assert.equal(turn.kind, 'restriction');
+  assert.deepEqual(turn.viaPoint, { x: 10, y: 0 });
+  assert.deepEqual(turn.from, { x: 10, y: 0 });
+  const markup = relationMarkup(project, project.relations[1], { scale: 1 });
+  assert.match(markup, /stroke-dasharray/);
+  assert.match(markup, /<circle/);
+});
+
+test('relation bounds and hit testing respect holes and tolerance', () => {
+  const { project, relation } = multipolygonFixture();
+  assert.deepEqual(relationBounds(project, relation), { x: 0, y: 0, x2: 10, y2: 10 });
+
+  assert.equal(hitRelation(project, { x: 1, y: 1 }, { tolerance: 0 })?.relationId, 'mp');
+  assert.equal(hitRelation(project, { x: 5, y: 5 }, { tolerance: 0.1 }), null);
+  assert.equal(hitRelation(project, { x: 20, y: 20 }, { tolerance: 0.5 }), null);
+  assert.equal(hitRelation(project, { x: 10.2, y: 5 }, { tolerance: 0.5 })?.relationId, 'mp');
+});
+
+test('layer markup draws every relation in project order', () => {
+  const { project } = multipolygonFixture();
+  const markup = relationLayerMarkup(project, { scale: 1, selectedIds: ['mp'] });
+  assert.match(markup, /data-relation-id="mp"/);
+  assert.match(markup, /fill-opacity="0.28"/);
+  assert.equal(relationLayerMarkup(createProject()), '');
+});

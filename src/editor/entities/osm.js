@@ -1,4 +1,5 @@
 import { isTextFeature } from '../model/catalog.js';
+import { isLegacyAdminRelation, relationMembers } from '../model/relation-model.js';
 import { osmRef, parseRef } from './ref.js';
 
 const oidOf = (value) => {
@@ -27,12 +28,14 @@ const wayEntry = (feature) => ({
   osm: feature.osm || null,
 });
 
-const relationEntry = (relation) => ({
+const relationEntry = (project, relation) => ({
   id: relation.id,
   oid: oidOf(relation),
   tags: relation.tags ? { ...relation.tags } : { type: relation.type },
-  members: Array.isArray(relation.members) ? structuredClone(relation.members) : [],
-  legacy: !Array.isArray(relation.members),
+  members: relationMembers(project, relation),
+  // Legacy administrative relations keep their a/b pair authoritative while the
+  // member mirror is derived; general relations are members-first.
+  legacy: isLegacyAdminRelation(relation),
   osm: relation.osm || null,
 });
 
@@ -77,7 +80,7 @@ export function osmEntities(project) {
 
   const relations = {};
   for (const relation of project?.relations || []) {
-    relations[relation.id] = relationEntry(relation);
+    relations[relation.id] = relationEntry(project, relation);
   }
 
   return { nodes, ways, relations };
@@ -111,7 +114,7 @@ export function osmEntity(project, ref) {
   }
   if (kind === 'relation') {
     const relation = (project?.relations || []).find((item) => item.id === id);
-    return relation ? relationEntry(relation) : null;
+    return relation ? relationEntry(project, relation) : null;
   }
   return null;
 }

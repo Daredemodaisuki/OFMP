@@ -31,6 +31,7 @@ import { normalizeProjectLineStyles,normalizeLineStyle } from './line-style-sche
 import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
 import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, isLayeredProject, toLayeredProject } from './layered-schema.js';
+import { memberId } from './relation-model.js';
 import { runtimeProject, isRuntimeProject } from '../runtime/runtime-project.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
 export const VERSION = FILE_SCHEMA_VERSION;
@@ -824,7 +825,6 @@ export function removeFeatures(p, ids) {
   const removed = new Set(ids);
   if (!removed.size) return;
   const incoming=incomingEndTargetRoads(p,removed);
-  const removedIds = [...removed];
   const detachedNodes = new Set();
   for (const feature of p.features)
     if (removed.has(feature.id)) {
@@ -841,11 +841,14 @@ export function removeFeatures(p, ids) {
     if (!detachedNodes.size) continue;
     for (const id of allNodes(feature)) detachedNodes.delete(id);
   }
-  p.relations = p.relations.filter((relation) => {
+  const removedMembers = new Set([...removed, ...detachedNodes]);
+  p.relations = p.relations.flatMap((relation) => {
     if (relation.type === 'crossing' || relation.type === ADMIN_RELATION)
-      return !removed.has(relation.a) && !removed.has(relation.b);
-    const value = JSON.stringify(relation);
-    return !removedIds.some((id) => value.includes(id));
+      return !removed.has(relation.a) && !removed.has(relation.b) ? [relation] : [];
+    if (!Array.isArray(relation.members) || !relation.members.length) return [relation];
+    const members = relation.members.filter((member) =>
+      !removedMembers.has(member.ref) && !removedMembers.has(memberId(member)));
+    return members.length === relation.members.length ? [relation] : [{ ...relation, members }];
   });
   for (const id of detachedNodes) delete p.nodes[id];
   for(const parent of incoming)if(!removed.has(parent.id)){
