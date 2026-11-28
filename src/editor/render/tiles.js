@@ -41,19 +41,24 @@ import { smartMemberParts } from '../../smart-roads/model/smart-member.js';
 import {waterSurfaceLayout,isWaterSurface} from '../geometry/water-surfaces.js';
 import {waterLabelAnchor} from './area-label.js';
 import {areaIconAnchor,areaIconVisible} from './area-icon.js';
+import { renderFields } from './entry.js';
 
-const displayLevelOverride = (p, feature) =>
-  ownsObjectStyle(feature)
-    ? (feature.display?.minZoom ?? 0)
-    : objectVisibilityAllowed(p, feature) && feature.display?.minZoom !== undefined
-      ? feature.display.minZoom
-      : (p.extensions?.display?.minZoom?.[feature.category] ?? feature.display?.minZoom);
-const displayLevelMax = (p, feature) =>
-  ownsObjectStyle(feature)
-    ? feature.display?.maxZoom
-    : objectVisibilityAllowed(p, feature) && feature.display?.maxZoom !== undefined
-      ? feature.display.maxZoom
-      : (p.extensions?.display?.maxZoom?.[feature.category] ?? feature.display?.maxZoom);
+const displayLevelOverride = (p, feature) => {
+  const display = renderFields(p, feature).display || {};
+  return ownsObjectStyle(feature)
+    ? (display.minZoom ?? 0)
+    : objectVisibilityAllowed(p, feature) && display.minZoom !== undefined
+      ? display.minZoom
+      : (p.extensions?.display?.minZoom?.[feature.category] ?? display.minZoom);
+};
+const displayLevelMax = (p, feature) => {
+  const display = renderFields(p, feature).display || {};
+  return ownsObjectStyle(feature)
+    ? display.maxZoom
+    : objectVisibilityAllowed(p, feature) && display.maxZoom !== undefined
+      ? display.maxZoom
+      : (p.extensions?.display?.maxZoom?.[feature.category] ?? display.maxZoom);
+};
 import { isTextFeature as isLabelFeature } from '../model/catalog.js';
 const labelText = (feature, zoom = Infinity) => {
   const name = String(feature?.name || '').trim(),
@@ -63,10 +68,12 @@ const labelText = (feature, zoom = Infinity) => {
   if (zoom >= 14 && name && ref) return `${name}\n${ref}`;
   return name || ref;
 };
-const objectVisibleAtZoom = (p, f, z) =>
-  !settings(p).lodEnabled ||
-  !objectVisibilityAllowed(p, f) ||
-  (z >= (f.display?.minZoom ?? -Infinity) && z <= (f.display?.maxZoom ?? Infinity));
+const objectVisibleAtZoom = (p, f, z) => {
+  const display = renderFields(p, f).display || {};
+  return !settings(p).lodEnabled ||
+    !objectVisibilityAllowed(p, f) ||
+    (z >= (display.minZoom ?? -Infinity) && z <= (display.maxZoom ?? Infinity));
+};
 // Sparse optional reference styles use the same starting values as the
 // editor; enabling one cannot silently inherit the road-name heuristics.
 const roadReferenceOptions = (ref) => (ref ? { minZoom: 13, maxZoom: 24, sizePx: 10, color: '#333333', ...ref } : null);

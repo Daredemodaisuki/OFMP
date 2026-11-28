@@ -1,5 +1,6 @@
 import { isTextFeature } from '../model/catalog.js';
 import { osmRef, ofmpRef } from '../entities/ref.js';
+import { featureRef } from '../entities/feature-ref.js';
 import { nativeEntities } from '../entities/native.js';
 
 const entry = (feature) => ({
@@ -42,4 +43,25 @@ export function renderView(project) {
 
 export function renderEntry(project, ref) {
   return renderView(project).entities[ref] || null;
+}
+
+/**
+ * Runtime render lookup by EntityRef.
+ *
+ * The flat feature is still the editing state, so it remains the fallback. If a
+ * project carries a render layer (project.render.entities), that layer wins;
+ * this is the single seam the renderer uses instead of reading feature fields
+ * directly.
+ */
+export function renderFields(project, feature) {
+  const ref = featureRef(feature);
+  const stored = ref ? project?.render?.entities?.[ref] : null;
+  if (!stored) return feature;
+  return {
+    ...feature,
+    style: stored.style ?? feature.style ?? {},
+    styleRanges: stored.styleRanges ?? feature.styleRanges ?? [],
+    label: stored.label ?? feature.label ?? {},
+    display: stored.display ?? feature.display ?? {},
+  };
 }
