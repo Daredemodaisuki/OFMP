@@ -16,8 +16,12 @@ const records = new Map(BASE_CATEGORIES.map((c) => [c.id, c]));
 const record = (f, p) => records.get(f?.category) || projectCategory(f?.category, p);
 export const isAdministrativePlace = (f, p) =>
   !!f && f.geometry === 'point' && (isTextFeature(f) || record(f, p)?.type === 'text') && !f.extensions?.svgSource;
+/** 行政关系成员可以是边界线，也可以是被复用的河流、道路等线状要素。 */
+export const isBoundaryGeometry = (f) =>
+  !!f && (f.geometry === 'line' || f.geometry === 'polygon');
 export const isAdministrativeBoundary = (f, p) =>
-  !!f && f.geometry === 'line' && (record(f, p)?.osm?.boundary === 'administrative' || f.category === 'boundary');
+  isBoundaryGeometry(f) &&
+  (record(f, p)?.osm?.boundary === 'administrative' || f.category === 'boundary');
 export function adminLevel(f, p) {
   const c = record(f, p);
   if (f?.geometry === 'line' && c?.osm?.boundary === 'administrative' && c.osm.admin_level) return +c.osm.admin_level;
@@ -162,7 +166,8 @@ export function migrateAdministrativeRelations(p) {
 export function adminBoundaries(p, place) {
   const ids = new Set(administrativeBoundaryIdsForPlace(p, place?.id));
   if (!ids.size) return [];
-  return p.features.filter((f) => ids.has(f.id) && isAdministrativeBoundary(f, p));
+  // 成员可能复用水系/道路等既有线；关系成员资格比图层分类更可信。
+  return p.features.filter((f) => ids.has(f.id) && isBoundaryGeometry(f));
 }
 
 const boundaryMembers = (ids, role = 'outer') =>
@@ -174,7 +179,7 @@ const boundaryMembers = (ids, role = 'outer') =>
  * 暂存撤销仍然按数组快照工作。
  */
 export function setAdminRelation(p, place, boundary, enabled = true) {
-  if (!isAdministrativePlace(place, p) || !isAdministrativeBoundary(boundary, p)) throw Error('请选择地名和行政边界');
+  if (!isAdministrativePlace(place, p) || !isBoundaryGeometry(boundary)) throw Error('请选择地名和行政边界');
   if (enabled) ensureAdministrativeTextStyle(p, boundary.category);
   const current = administrativeRelationsForPlace(p, place.id);
   const legacy = current.filter(isLegacyAdministrativeRelation);

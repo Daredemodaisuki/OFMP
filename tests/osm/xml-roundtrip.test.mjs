@@ -8,6 +8,7 @@ const { exportOsmXml } = await import('../../src/osm/format/xml-writer.js');
 const { parseOsmXml } = await import('../../src/osm/format/xml-reader.js');
 const { removeFeature, createProject, addFeature } = await import('../../src/editor/model/model.js');
 const { copyObjects, pasteObjects } = await import('../../src/editor/geometry/object-edit.js');
+const { adminBoundaries } = await import('../../src/editor/model/administrative-boundaries.js');
 
 const SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
 <osm version="0.6" generator="test">
@@ -153,6 +154,32 @@ test('nodes without tags still keep their oid and negative ids round-trip', () =
   assert.match(result.xml, /<node id="-1" /);
   assert.match(result.xml, /<node id="-2" /);
   assert.match(result.xml, /<way id="-3" /);
+});
+
+test('an administrative boundary that only has admin_centre still associates its place', () => {
+  const xml = `<osm version="0.6">
+    <node id="1" lat="30" lon="110"><tag k="place" v="city"/><tag k="name" v="上秦区"/></node>
+    <node id="2" lat="30" lon="110"/>
+    <node id="3" lat="30.1" lon="110"/>
+    <node id="4" lat="30.1" lon="110.1"/>
+    <node id="5" lat="30" lon="110.1"/>
+    <way id="10">
+      <nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="5"/><nd ref="2"/>
+      <tag k="boundary" v="administrative"/>
+    </way>
+    <relation id="20">
+      <member type="node" ref="1" role="admin_centre"/>
+      <member type="way" ref="10" role="outer"/>
+      <tag k="type" v="boundary"/>
+      <tag k="boundary" v="administrative"/>
+      <tag k="admin_level" v="6"/>
+    </relation>
+  </osm>`;
+  const { project } = importOsmXml(xml);
+  const place = byOid(project, 1);
+  const relation = project.relations.find((item) => item.oid === 20);
+  assert.equal(relation.extensions.administrative.placeId, place.id);
+  assert.equal(adminBoundaries(project, place).length, 1);
 });
 
 test('invalid exports are rejected instead of silently writing wrong coordinates', () => {

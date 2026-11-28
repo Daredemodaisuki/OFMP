@@ -284,9 +284,39 @@ export function installRelationPanel(deps) {
     const p = project();
     const relations = p.relations || [];
     if (!relationOf(currentId)) currentId = relations[0]?.id || null;
+    // 地图上点选新关系时，即使当前筛选类型不同也要显示它。
+    const external = deps.getSelectedRelationIds?.()[0] || null;
+    if (external && external !== currentId && relations.some((relation) => relation.id === external)) {
+      currentId = external;
+      const relation = relationOf(external);
+      const currentFilter = dialog.querySelector('[data-relation-filter]');
+      if (currentFilter?.value && relation && relationTypeOf(relation) !== currentFilter.value)
+        currentFilter.value = '';
+    }
+    const filter = dialog.querySelector('[data-relation-filter]');
+    if (filter) {
+      const present = [...new Set(relations.map((relation) => relationTypeOf(relation)).filter(Boolean))];
+      const known = [...CREATE_TYPES, ...Object.keys(TYPE_LABELS).filter((type) => !CREATE_TYPES.includes(type))];
+      const types = [...new Set([...known.filter((type) => present.includes(type)),
+        ...present.filter((type) => !known.includes(type))])];
+      const signature = types.join('|');
+      if (filter.dataset.signature !== signature) {
+        const selected = filter.value;
+        filter.innerHTML = '<option value="">全部</option>' + types.map((type) =>
+          `<option value="${esc(type)}">${esc(typeLabel(type))}</option>`).join('');
+        filter.dataset.signature = signature;
+        if (types.includes(selected)) filter.value = selected;
+      }
+      if (filter.value && !present.includes(filter.value)) filter.value = '';
+    }
+    const selectedType = filter?.value || '';
+    const shown = selectedType
+      ? relations.filter((relation) => relationTypeOf(relation) === selectedType)
+      : relations;
+    if (!shown.some((relation) => relation.id === currentId)) currentId = shown[0]?.id || null;
     const query = dialog.querySelector('[data-relation-search]')?.value || '';
     const list = dialog.querySelector('[data-relation-list]');
-    if (list) list.innerHTML = listMarkup(p, relations, currentId, query);
+    if (list) list.innerHTML = listMarkup(p, shown, currentId, query);
     const editor = dialog.querySelector('[data-relation-editor]');
     if (editor) editor.innerHTML = editorMarkup(p, relationOf(currentId));
   }
@@ -302,11 +332,14 @@ export function installRelationPanel(deps) {
         <div class="relation-body">
           <aside class="relation-sidebar">
             <div class="relation-toolbar">
-              <select data-relation-new-type>${CREATE_TYPES.map((type) =>
+              <select data-relation-new-type title="新建关系类型">${CREATE_TYPES.map((type) =>
                 `<option value="${type}">${esc(typeLabel(type))}</option>`).join('')}</select>
               <button type="button" data-relation-new>新建</button>
             </div>
             <input type="search" data-relation-search placeholder="搜索关系" autocomplete="off">
+            <div class="relation-toolbar">
+              <select data-relation-filter title="按关系类型筛选"><option value="">全部</option></select>
+            </div>
             <div class="relation-list" data-relation-list></div>
           </aside>
           <section class="relation-editor" data-relation-editor></section>
@@ -320,7 +353,13 @@ export function installRelationPanel(deps) {
       document.body.append(dialog);
       showFloatingDialog(dialog);
     }
-    if (relationId) currentId = relationId;
+    if (relationId) {
+      currentId = relationId;
+      // 从地图或列表打开指定关系时，不能让它被当前筛选条件隐藏。
+      const filter = dialog.querySelector('[data-relation-filter]');
+      const relation = relationOf(relationId);
+      if (filter?.value && relation && relationTypeOf(relation) !== filter.value) filter.value = '';
+    }
     else if (deps.getSelectedRelationIds().length) currentId = deps.getSelectedRelationIds()[0];
     if (!dialog.open) showFloatingDialog(dialog);
     paint();
@@ -364,6 +403,8 @@ export function installRelationPanel(deps) {
       if (created.id) {
         currentId = created.id;
         deps.setSelectedRelations([currentId]);
+        const filter = dialog.querySelector('[data-relation-filter]');
+        if (filter) filter.value = '';
       }
       paint();
       return;
@@ -464,6 +505,11 @@ export function installRelationPanel(deps) {
   }
 
   function onChange(event) {
+    if (event.target.matches('[data-relation-filter]')) {
+      paint();
+      deps.setSelectedRelations(currentId ? [currentId] : []);
+      return;
+    }
     const p = project();
     const relation = relationOf(currentId);
     if (!relation) return;
