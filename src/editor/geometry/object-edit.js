@@ -20,6 +20,12 @@ import { connectSmartRoadCrossings } from '../../smart-roads/model/smart-topolog
 import { nextDrivingSide } from '../model/driving-side.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
 import { pasteRelations, relationsForCopy } from '../relation/commands.js';
+import {
+  administrativePlaceId,
+  isAdministrativeRelation,
+  isLegacyAdministrativeRelation,
+} from '../model/administrative-semantics.js';
+import { memberId } from '../model/relation-model.js';
 
 const widthKeys = new Set(['widthM', 'widthPx', 'screenFloorPx', 'innerWidthRatio', 'secondaryWidthRatio']);
 
@@ -274,6 +280,9 @@ export function pasteObjects(p, clip, offset, { target = null } = {}) {
     features.set(f.id, next);
     f.id = next;
     delete f.extensions?.svgSource;
+    // 粘贴是新建对象：不能复用服务器的 OSM id，否则导出会出现重复 id。
+    f.oid = null;
+    f.osm = null;
     remapNodes(f, nodes);
     if (f.extensions?.smartRoad?.nodeLinks) {
       const links = new Map();
@@ -410,7 +419,23 @@ export function transferObjects(
   }
   const selectedIds = new Set(objects.map((f) => f.id));
   if (c.geometry !== 'line')
-    p.relations = p.relations.filter((r) => !selectedIds.has(r.a) && !selectedIds.has(r.b));
+    p.relations = p.relations.flatMap((relation) => {
+      if (isAdministrativeRelation(relation)) {
+        if (isLegacyAdministrativeRelation(relation))
+          return !selectedIds.has(relation.a) && !selectedIds.has(relation.b) ? [relation] : [];
+        if (selectedIds.has(administrativePlaceId(relation))) return [];
+        if (!Array.isArray(relation.members)) return [relation];
+        const members = relation.members.filter((member) =>
+          !(member.type === 'way' && selectedIds.has(memberId(member))));
+        if (!members.some((member) => member.type === 'way')) return [];
+        return members.length === relation.members.length ? [relation] : [{ ...relation, members }];
+      }
+      // 普通关系的 way 成员被移出线类后不再成立。
+      if (!Array.isArray(relation.members) || !relation.members.length) return [relation];
+      const members = relation.members.filter((member) =>
+        !(member.type === 'way' && selectedIds.has(memberId(member))));
+      return members.length === relation.members.length ? [relation] : [{ ...relation, members }];
+    });
   for (const child of objects) {
     const part = persistentSmartPart(child);
     if (part?.role === 'main' && selectedIds.has(part.parent))

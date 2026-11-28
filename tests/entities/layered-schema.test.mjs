@@ -120,9 +120,18 @@ test('layered file rehydrates into a flat runtime project and keeps editable dat
   assert.equal(restoredSmart.extensions.smartRoad.enabled, true);
 
   const relation = restored.relations.find((item) => item.id === 'legacy-admin');
-  assert.equal(relation.type, 'administrative-boundary');
-  assert.equal(relation.a, label.id);
-  assert.equal(relation.b, building.id);
+  assert.equal(relation.type, 'boundary');
+  assert.equal(relation.tags.boundary, 'administrative');
+  assert.equal(relation.extensions.administrative.placeId, label.id);
+  assert.equal(relation.a, undefined);
+  assert.equal(relation.b, undefined);
+  assert.deepEqual(
+    relation.members.map((member) => [member.type, member.ref, member.role]),
+    [
+      ['node', label.nodes[0], 'label'],
+      ['way', building.id, 'outer'],
+    ],
+  );
   assert.equal(restored.references.length, 1);
 });
 

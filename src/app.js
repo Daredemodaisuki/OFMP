@@ -160,6 +160,8 @@ import {
 import { COMMON_TYPES, LABEL_DEFAULT_PLACE, LABEL_TYPES, labelMetrics } from './editor/model/catalog.js';
 import { AutosaveController } from './editor/state/autosave.js';
 import { isRoad, isRail, defaultLevel, osmHighway } from './editor/model/catalog.js';
+import { importOsmXml, isOsmXml } from './osm/import.js';
+import { exportOsmXml } from './osm/format/xml-writer.js';
 import { detachNode, remapNodes, spanNodes } from './editor/geometry/bridges.js';
 import { projectSettings, shortcutSettings, fitCanvasToContent } from './editor/ui/project-settings.js';
 import {
@@ -6069,14 +6071,26 @@ window.desktop?.onProjectReading?.(() => {
 });
 async function openDesktopProject(result){
   if(dirty&&!confirm(t('打开其他项目？当前更改将保留在自动恢复文件中，请先保存需要保留的内容。')))return false;
-  let incomingId, incomingName;
+  let incomingId, incomingName, importedOsm = false;
   const open = async () => {
-    const incoming = result.project ?? JSON.parse(result.data);
-    if (result.token && (typeof incoming?.id !== 'string' || !/^[\w-]{1,100}$/.test(incoming.id)))
+    const raw = result.project ?? result.data;
+    let incoming;
+    if (typeof raw === 'string' && isOsmXml(raw)) {
+      // `.osm` 文件直接导入成一个新的平面项目；oid 保留 XML id。
+      const imported = importOsmXml(raw, {
+        name: (result.path || result.name || 'OSM 导入').replace(/^.*[\\/]/, '').replace(/\.(osm|xml)$/i, ''),
+      });
+      incoming = imported.project;
+      importedOsm = true;
+      const missing = imported.warnings.find((warning) => warning.code === 'relation-missing-members');
+      if (missing) notify(`OSM 导入完成：${missing.count} 个关系成员位于文件范围外，已跳过`);
+      else if (imported.warnings.length) notify(`OSM 导入完成，有 ${imported.warnings.length} 条提示`);
+    } else incoming = result.project ?? JSON.parse(result.data);
+    if (result.token && !importedOsm && (typeof incoming?.id !== 'string' || !/^[\w-]{1,100}$/.test(incoming.id)))
       throw Error('项目数据无效');
     incomingId = incoming.id;
     incomingName = incoming.name;
-    const filePath = result.path || result.name || '';
+    const filePath = importedOsm ? '' : result.path || result.name || '';
     const state = await window.desktop?.planetEditState?.();
     if (state && (incoming.id === state.parentId || incoming.id === state.localId)) {
       const parent = await window.desktop.recoverProject(state.parentId, !state.done);
@@ -6098,8 +6112,8 @@ async function openDesktopProject(result){
     await welcomeFrame();
     await open();
   } else await runProgress('打开项目', open);
-  openedProjectFile = { id: incomingId, path: result.path || result.name || '' };
-  if(result.token)await window.desktop.projectOpened?.(result.token, { id: incomingId, name: incomingName });
+  openedProjectFile = importedOsm ? null : { id: incomingId, path: result.path || result.name || '' };
+  if(result.token && !importedOsm) await window.desktop.projectOpened?.(result.token, { id: incomingId, name: incomingName });
   return true;
 }
 $('fileOpen').onchange = async (e) => {
@@ -6299,6 +6313,45 @@ function planetExportOptions() {
   };
   select.addEventListener('change', update);
   update();
+}
+function defaultOsmExportBounds() {
+  // 平面项目没有地理参考：用画布尺寸换算出一个小范围，用户可在对话框里
+  // 直接改成真实经纬度。不要静默把米制坐标当经纬度导出。
+  const lon = 110, lat = 30;
+  const dLat = project.extent.height / 111132;
+  const dLon = project.extent.width / (111320 * Math.max(0.01, Math.cos((lat * Math.PI) / 180)));
+  return { topLeft: { lon, lat }, bottomRight: { lon: lon + dLon, lat: lat - dLat } };
+}
+function exportOsmDialog() {
+  const initial = defaultOsmExportBounds();
+  showForm({
+    id: 'osmExportDialog',
+    title: '导出 OSM',
+    submit: '导出',
+    fields: [
+      { id: 'west', label: '画布左上角经度', type: 'number', step: 'any', required: true, value: initial.topLeft.lon },
+      { id: 'north', label: '画布左上角纬度', type: 'number', step: 'any', required: true, value: initial.topLeft.lat },
+      { id: 'east', label: '画布右下角经度', type: 'number', step: 'any', required: true, value: initial.bottomRight.lon },
+      { id: 'south', label: '画布右下角纬度', type: 'number', step: 'any', required: true, value: initial.bottomRight.lat },
+    ],
+    apply(values) {
+      const topLeft = { lon: Number(values.west), lat: Number(values.north) };
+      const bottomRight = { lon: Number(values.east), lat: Number(values.south) };
+      queueMicrotask(async () => {
+        try {
+          const result = exportOsmXml(project, { topLeft, bottomRight });
+          const ok = await saveFile(filename() + '.osm', result.xml, 'application/xml');
+          if (!ok) return;
+          notify(result.warnings.length
+            ? `OSM 已导出，${result.warnings.length} 条提示（重复 oid 已重新分配）`
+            : 'OSM 已导出');
+        } catch (error) {
+          notify('导出 OSM 失败：' + error.message);
+        }
+      });
+      return true;
+    },
+  });
 }
 $('export').onclick = () => {
   if (isPlanet(project)) planetExportOptions();
@@ -6934,12 +6987,14 @@ const planetOverviewUnavailable = new Set([
   'labels',
   'simplify', 'smooth', 'boolean', 'joinRoad', 'connector', 'roundabout', 'railwayDouble',
   'railwayTurnout', 'railwayPlatform', 'engineering', 'fill', 'check', 'inspector', 'relations',
+  'exportOsm',
   'interface:showShortcutHints', 'interface:showLayerBadge', 'interface:showMapCaption',
   'interface:showDrawingToolbar',
 ]);
 function runCommand(action) {
   if (mobile && action === 'import') return openAndroidImport();
   if (mobile && ['shortcuts', 'interface:showShortcutHints'].includes(action)) return;
+  if (action === 'exportOsm') return exportOsmDialog();
   if (action === 'exportTerrain') return terrainExport(project, saveFile);
   if (isPlanet(project) && !planetUI?.isEditing?.() && planetOverviewUnavailable.has(action) &&
       !(mobile && ['paste', 'pasteInPlace'].includes(action) && nodeClipboard?.format === 'ofmp-image-clipboard')) return;

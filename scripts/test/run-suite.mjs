@@ -13,6 +13,8 @@ const files = [
   "tests/entities/relation-model.test.mjs",
   "tests/entities/relation-runtime.test.mjs",
   "tests/osm/export-policy.test.mjs",
+  "tests/osm/xml-roundtrip.test.mjs",
+  "tests/model/relation-topology.test.mjs",
   "tests/render/relation-rendering.test.mjs",
   "tests/electron/storage-layered.test.mjs",
   "tests/ui/name-library.test.mjs",

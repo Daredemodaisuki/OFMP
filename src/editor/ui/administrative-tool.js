@@ -6,6 +6,7 @@ import {
   isAdministrativeBoundary,
   adminBoundaries,
   setAdminRelation,
+  syncAdministrativeRelationTags,
   administrativeProblems,
   administrativeFaceIndex,administrativeFaceAt,toggleAdministrativeFace,
 } from "../model/administrative-boundaries.js";
@@ -44,6 +45,7 @@ export function administrativeProperties(
           objects.forEach((f) => {
             f.properties ??= {};
             f.properties.admin_level = level.value;
+            syncAdministrativeRelationTags(project, f);
           }),
         "设置行政级别",
       );
@@ -232,7 +234,7 @@ export function installAdministrativeTool({
     }
     return result;
   };
-  const relatedIds = () => new Set(getProject().relations.filter(r=>r.type==='administrative-boundary'&&r.a===placeId).map(r=>r.b));
+  const relatedIds = () => new Set(adminBoundaries(getProject(), place()).map(f=>f.id));
   const appearance = (id,color,related) => {
     const linked=related.has(id),hover=id===hoverId;
     const faceAdd=facePlan?.add.includes(id),faceRemove=facePlan?.remove.includes(id);

@@ -4,6 +4,7 @@ import { migratePlaceTextColors, migrateObjectStylePolicies, migratePlaceCatalog
 import { initializeObjectPaint } from './style-resolver.js';
 import { migrateCircleStyleBundle, projectLayerDefinitions } from './project-catalog.js';
 import { ensureAdministrativeTextStyle } from './administrative-style.js';
+import { administrativeBoundaryIds, isAdministrativeRelation } from './administrative-semantics.js';
 import { migrateFacilityStyleBundle } from './area-facilities.js';
 import { ICON_SHAPES, migrateIconAppearance } from './icon-appearance.js';
 import { migrateLegacyLayerPlane, normalizeStyleZoomRanges, removePolygonLineWidths, removeRetiredAppearance, removeInvisibleZoomRules } from './style-range-authoring.js';
@@ -419,13 +420,15 @@ export function applyStyleBundle(project, input, { replace = false, preset = fal
     migratePlaceCatalog(project);
     migrateObjectStylePolicies(project);
   }
-  if (project.relations.some((r) => r.type === 'administrative-boundary')) {
-    const administrativeById = new Map(project.features.map((f) => [f.id, f]));
+  if (project.relations.some((r) => isAdministrativeRelation(r))) {
+    const administrativeById = new Map([...project.features,
+      ...Object.values(project.extensions?.planetAtlas?.features || {})].map((f) => [f.id, f]));
     for (const r of project.relations)
-      if (r.type === 'administrative-boundary') {
-        const f = administrativeById.get(r.b) || project.extensions?.planetAtlas?.features?.[r.b];
-        if (f) ensureAdministrativeTextStyle(project, f.category);
-      }
+      if (isAdministrativeRelation(r))
+        for (const id of administrativeBoundaryIds(r)) {
+          const f = administrativeById.get(id);
+          if (f) ensureAdministrativeTextStyle(project, f.category);
+        }
   }
   for (const item of owned) {
     project.styles[item.id] = item.style;

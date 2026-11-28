@@ -48,7 +48,7 @@ ipcMain.handle('welcome-open', async (event) => {
   if (!welcomeWindow?.owns(event.sender) || editorRevealed) return;
   const result = await dialog.showOpenDialog({
     properties: ['openFile'],
-    filters: [{ name: 'OFMP', extensions: ['ofmp', 'json'] }],
+    filters: [{ name: '地图项目', extensions: ['ofmp', 'json', 'osm'] }],
   });
   if (!result.canceled) externalProjects.enqueue(result.filePaths);
 });
@@ -268,12 +268,12 @@ ipcMain.handle('archive-properties', (_, id, descriptors) => {
   return planetArchive.readProperties(id, descriptors);
 });
 ipcMain.handle('open-project', async (event, recentPath) => {
-  if(recentPath&&(typeof recentPath!=='string'||!path.isAbsolute(recentPath)||! /\.(ofmp|json)$/i.test(recentPath)))throw Error('请选择OFMP项目文件');
+  if(recentPath&&(typeof recentPath!=='string'||!path.isAbsolute(recentPath)||! /\.(ofmp|json|osm)$/i.test(recentPath)))throw Error('请选择地图项目文件');
   const result = recentPath
     ? { canceled: false, filePaths: [recentPath] }
     : await dialog.showOpenDialog(win, {
         properties: ['openFile'],
-        filters: [{ name: 'OFMP', extensions: ['ofmp', 'json'] }],
+        filters: [{ name: '地图项目', extensions: ['ofmp', 'json', 'osm'] }],
       });
   if (result.canceled) return null;
   const file = result.filePaths[0];
