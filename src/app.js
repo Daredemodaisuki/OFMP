@@ -172,7 +172,9 @@ import {
   removeFeatures,
   roadConnectionIndex,
   connectRoads,
+  pointFeatureAtNode,
 } from './editor/model/model.js';
+import { serializeProject } from './editor/model/layered-schema.js';
 import { drawing, exportSVG, esc, featureStyle, lineWidth, usesScreenWidth } from './editor/render/render.js';
 import { prepareCameraScene, updateRetainedScene, updateSVGContents, hasRenderedLabel, renderedLabels } from './editor/render/retained-scene.js';
 import { CameraRenderer } from './editor/render/camera-client.js';
@@ -4607,8 +4609,17 @@ map.addEventListener('click', (e) => {
   }
   appendDraftPoint(q);
 });
+function reusePointFeatureAt(point) {
+  const existing = pointFeatureAtNode(project, point?.id);
+  if (!existing) return false;
+  selected = [existing.id];
+  notify(existing.category === active ? '该位置已有点要素，已选中' : '该节点已有点要素，已选中原对象');
+  scheduleRender();
+  return true;
+}
 function commitPointDrawing(point) {
   const text = isLabelCategoryId(active);
+  if (!text && reusePointFeatureAt(point)) return;
   edit(() => {
     const feature = addFeature(project, active, [point], text
       ? { name: '', properties: category(active)?.group === '标记' ? { place: activeLabelPlace } : {} }
@@ -5255,6 +5266,7 @@ map.addEventListener('dblclick', (e) => {
   if (isCircleCategory(active,project)) return circleTool.beginAt(e);
   if (geometry === 'point') {
     const point = pointPlacement(q);
+    if (!isLabelCategoryId(active) && reusePointFeatureAt(point)) return;
     if (isLabelCategoryId(active)) {
       let placed;
       edit(() => {
@@ -5848,7 +5860,7 @@ async function saveProjectFile(saveAs = false) {
   const savedProject = project, savedRevision = revision;
   try {
     const name = filename() + '.ofmp';
-    const data = JSON.stringify(roadMetricsForSave(project), null, 2);
+    const data = serializeProject(roadMetricsForSave(project));
     const saved = window.desktop?.saveProject
       ? await window.desktop.saveProject(name, data, saveAs, savedProject.id)
       : await saveFile(name, data);
@@ -9217,7 +9229,7 @@ function installAndroidChrome() {
 async function saveAndroidLibraryProject(copy = false) {
   const data = roadMetricsForSave(project);
   const document = copy ? { ...data, id: crypto.randomUUID(), name: data.name + t(' 副本') } : data;
-  await startScreen.save(document, JSON.stringify(document), androidThumbnail(data));
+  await startScreen.save(document, serializeProject(document), androidThumbnail(data));
   if (copy) { notify('已创建副本'); return; }
   dirty = false;
   await window.desktop?.clearRecovery?.();
@@ -9384,6 +9396,7 @@ document.querySelector('.snap-settings').append(edgeLabel);
 const autosave = new AutosaveController({
   getProject: () => project,
   getRevision: () => contentRevision+':'+revision+':'+cameraRevision,
+  serialize: serializeProject,
   save: async (data) => {
     if (window.desktop?.autosave) return window.desktop.autosave(data);
     localStorage.setItem('ofmp.recovery', data);

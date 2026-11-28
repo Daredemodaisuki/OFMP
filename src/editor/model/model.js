@@ -13,7 +13,7 @@ import { allNodes } from '../geometry/rings.js';
 import { ensureProperties } from './properties.js';
 import { migrateAreaFacilities } from './area-facilities.js';
 import { migrateIconAppearance } from './icon-appearance.js';
-import { roadTypes, railTypes, defaultLevel, osmHighway, BASE_CATEGORIES, LABEL_TYPES } from './catalog.js';
+import { roadTypes, railTypes, defaultLevel, osmHighway, BASE_CATEGORIES, LABEL_TYPES, isTextFeature } from './catalog.js';
 import { remapNodes } from '../geometry/bridges.js';
 import { repairSavedSettings, validateSettings } from '../state/settings.js';
 import { FeatureSpatialIndex } from '../geometry/spatial-index.js';
@@ -30,7 +30,9 @@ import { initializeObjectPaint } from './style-resolver.js';
 import { normalizeProjectLineStyles,normalizeLineStyle } from './line-style-schema.js';
 import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
-export const VERSION = 5;
+import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, fromLayeredProject, isLayeredProject } from './layered-schema.js';
+export const VERSION = FILE_SCHEMA_VERSION;
+export { DATA_MODEL_VERSION };
 const withCategoryDefaults = (record) => {
   const defaults = CATEGORY_DEFAULT_WIDTHS[record.id] || {};
   return Object.assign(Object.create(defaults), record);
@@ -61,6 +63,7 @@ export function createProject() {
   return {
     format: 'ofmp',
     schemaVersion: VERSION,
+    dataModelVersion: DATA_MODEL_VERSION,
     id: uid(),
     name: '新地图',
     coordinateSystem: { type: 'local', unit: 'm' },
@@ -83,7 +86,12 @@ export function createProject() {
     },
   };
 }
-export function validateProject(p,options={}) {return withProjectCatalog(p,()=>validateProjectData(p,options));}
+export function validateProject(p,options={}) {
+  if (p?.format === 'ofmp' && Number.isInteger(p.dataModelVersion) && p.dataModelVersion > DATA_MODEL_VERSION)
+    throw Error('不支持此项目数据模型版本，请使用较新版本的 OFMP。');
+  const normalized = isLayeredProject(p) ? fromLayeredProject(p) : p;
+  return withProjectCatalog(normalized,()=>validateProjectData(normalized,options));
+}
 function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepair = () => {} } = {}) {
   let skipped = 0;
   const isRecord = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -262,6 +270,17 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   }
   if (p.schemaVersion === 3) p.schemaVersion = 4;
   if (p.schemaVersion === 4) p.schemaVersion = 5;
+  if (p.schemaVersion === 5) p.schemaVersion = 6;
+  if (!Number.isInteger(p.dataModelVersion) || p.dataModelVersion < DATA_MODEL_VERSION)
+    p.dataModelVersion = DATA_MODEL_VERSION;
+  // Old guides were stored without ids; index-based fallbacks would change when
+  // the list is reordered, breaking engineeringGuideIds references.
+  const guideScopes = p.extensions?.engineeringGuides;
+  if (guideScopes && typeof guideScopes === 'object')
+    for (const list of Object.values(guideScopes))
+      if (Array.isArray(list))
+        for (const guide of list)
+          if (guide && typeof guide === 'object' && !guide.id) guide.id = uid();
   p.defaults ??= {};
   // Retire generic menu entries without deleting existing user geometry.
   for(const f of p.features) {
@@ -543,6 +562,14 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   return p;
 }
 export function addFeature(p,categoryId,points,extra={}) {return withProjectCatalog(p,()=>addProjectFeature(p,categoryId,points,extra));}
+// A point feature is the only feature allowed on its node. Snapping must reuse
+// the existing one instead of creating a second, unrepresentable POI.
+export function pointFeatureAtNode(p, nodeId) {
+  if (!nodeId) return null;
+  return (p?.features || []).find(
+    (feature) => feature.geometry === 'point' && !isTextFeature(feature) && feature.nodes?.[0] === nodeId,
+  ) || null;
+}
 function addProjectFeature(p, categoryId, points, extra = {}) {
   if(categoryId==='boundary')categoryId=boundaryCategory(extra.properties?.admin_level||extra.tags?.admin_level||8);
   if(categoryId==='label_poi')categoryId='custom_point';

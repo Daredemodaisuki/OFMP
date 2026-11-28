@@ -39,7 +39,7 @@ test('place names render from their centre anchor without exposing a point marke
 test('v1 migration converts pixel width once and retains fixed source sample', () => {
   const raw = JSON.parse(readFileSync(new URL("../fixtures/v1.ofmp", import.meta.url), 'utf8'));
   const p = validateProject(structuredClone(raw));
-  assert.equal(p.schemaVersion, 5);
+  assert.equal(p.schemaVersion, 6);
   assert.equal(p.features[2].style.widthM, 48);
   assert.equal(p.styles.street.widthM, 60);
   assert.equal(raw.schemaVersion, 1);

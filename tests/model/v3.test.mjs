@@ -235,6 +235,6 @@ test('v2 migration keeps numeric custom rail widths and is idempotent', () => {
   delete f.style.widthPx; // A genuine v2 document has only its metric width.
   const migrated = validateProject(p);
   assert.equal(f.style.widthPx, 6);
-  assert.equal(migrated.schemaVersion, 5);
+  assert.equal(migrated.schemaVersion, 6);
   assert.deepEqual(validateProject(structuredClone(migrated)), migrated);
 });

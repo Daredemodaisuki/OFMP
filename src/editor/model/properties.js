@@ -303,6 +303,31 @@ function allPropertyFields(id) {
   return [...common, access, field('operator', '管理者')];
 }
 const builtInSemantics = new Map(BASE_CATEGORIES.map((layer) => [layer.id, layer.osm]));
+// Property keys that have a direct OSM tag equivalent. Everything else is
+// editor-only and belongs in domainProperties.
+const OSM_PROPERTY_KEYS = new Set([
+  'ref', 'description', 'oneway', 'driving_side', 'highway', 'lanes', 'maxspeed',
+  'surface', 'access', 'lit', 'highspeed', 'gauge', 'electrified', 'usage',
+  'operator', 'service', 'wheelchair', 'building:levels', 'height', 'leaf_type',
+  'species', 'parking', 'intermittent', 'water', 'population', 'place', 'admin_level',
+]);
+for (const layer of BASE_CATEGORIES)
+  for (const key of Object.keys(layer.osm || {})) OSM_PROPERTY_KEYS.add(key);
+export const isOsmPropertyKey = (key) => OSM_PROPERTY_KEYS.has(key);
+/**
+ * Decide how a runtime property is persisted:
+ * - fixed: category identity, always written to OSM tags;
+ * - tag: a non-default OSM-mappable value, written to tags;
+ * - default: equal to the field default, recreated by ensureProperties;
+ * - domain: editor-only value, kept in domainProperties.
+ */
+export function propertyDisposition(category, key, value) {
+  if (value === '' || value == null) return 'domain';
+  if (key in categorySemantics(category)) return 'fixed';
+  if (!isOsmPropertyKey(key)) return 'domain';
+  const field = allPropertyFields(category).find((item) => item.key === key);
+  return field && String(field.defaultValue) === String(value) ? 'default' : 'tag';
+}
 export function categorySemantics(id) {
   const fixed = { ...builtInSemantics.get(id) };
   // Generic buildings intentionally retain unmapped source building types.

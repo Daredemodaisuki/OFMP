@@ -1,0 +1,385 @@
+﻿import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+globalThis.crypto ??= webcrypto;
+
+const { createProject, addFeature, validateProject, pointFeatureAtNode } = await import(
+  '../../src/editor/model/model.js'
+);
+const { serializeProject, toLayeredProject, fromLayeredProject, isLayeredProject } = await import(
+  '../../src/editor/model/layered-schema.js'
+);
+
+const points = (...values) => values.map(([x, y]) => ({ x, y }));
+
+function fixtureProject() {
+  const project = createProject();
+  project.name = '分层测试';
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]), {
+    name: '梧桐路',
+    tags: { highway: 'residential', name: '梧桐路' },
+  });
+  const building = addFeature(
+    project,
+    'building',
+    points([10, 10], [40, 10], [40, 40], [10, 40]),
+    { tags: { building: 'yes' } },
+  );
+  const poi = addFeature(project, 'cafe', points([50, 50]), { name: '咖啡馆' });
+  const label = addFeature(project, 'label_city', points([60, 60]), { name: '青屿市' });
+  const smart = addFeature(project, 'primary', points([0, 80], [100, 80]), {
+    extensions: { smartRoad: { enabled: true, mode: 'divided' } },
+  });
+  const part = addFeature(project, 'street', points([0, 85], [100, 85]), {
+    extensions: { smartPart: { parent: smart.id, role: 'forward' } },
+  });
+  project.relations.push({
+    id: 'legacy-admin',
+    type: 'administrative-boundary',
+    a: label.id,
+    b: building.id,
+  });
+  project.references.push({
+    id: 'ref-1',
+    name: '参考图',
+    data: 'data:image/png;base64,AA==',
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    opacity: 1,
+  });
+  return { project, road, building, poi, label, smart, part };
+}
+
+test('layered save writes OSM entities, native entities, domain and render separately', () => {
+  const { project, road, building, poi, label, smart, part } = fixtureProject();
+  const layered = toLayeredProject(project);
+
+  assert.equal(layered.schemaVersion, 6);
+  assert.equal(layered.dataModelVersion, 2);
+  assert.equal(layered.features, undefined);
+  assert.ok(layered.entities.osm.ways[road.id]);
+  assert.ok(layered.entities.osm.ways[building.id]);
+  assert.ok(layered.entities.osm.ways[part.id]);
+  assert.equal(layered.entities.osm.ways[smart.id], undefined);
+  assert.ok(layered.entities.ofmp.assemblies[smart.id]);
+  assert.ok(layered.entities.ofmp.texts[label.id]);
+  assert.equal(layered.entities.osm.ways[road.id].style, undefined);
+  assert.ok(layered.render.entities[`osm:way:${road.id}`].style);
+  assert.equal(layered.domain.osmMeta[`osm:way:${road.id}`].category, 'street');
+  assert.ok(layered.entities.osm.nodes[poi.nodes[0]]);
+  assert.equal(layered.entities.osm.nodes[poi.nodes[0]].tags.amenity, 'cafe');
+  assert.equal(layered.domain.osmMeta[`osm:node:${poi.nodes[0]}`].point, true);
+  assert.equal(layered.domain.osmMeta[`osm:node:${poi.nodes[0]}`].featureId, poi.id);
+  assert.ok(layered.render.entities[`osm:node:${poi.nodes[0]}`]);
+  assert.equal(layered.entities.ofmp.points, undefined);
+  assert.equal(layered.entities.osm.relations['legacy-admin'].oid, null);
+  assert.deepEqual(layered.entities.osm.relations['legacy-admin'].members, []);
+  assert.equal(layered.domain.osmMeta['osm:relation:legacy-admin'].legacy.a, label.id);
+  assert.equal(layered.render.assets.references.length, 1);
+});
+
+test('layered file rehydrates into a flat runtime project and keeps editable data', () => {
+  const { project, road, building, poi, label, smart, part } = fixtureProject();
+  const serialized = serializeProject(project);
+  const restored = validateProject(JSON.parse(serialized));
+
+  assert.equal(restored.schemaVersion, 6);
+  assert.equal(restored.dataModelVersion, 2);
+  assert.ok(restored.features.some((feature) => feature.id === road.id));
+  assert.ok(restored.features.some((feature) => feature.id === building.id));
+  assert.ok(restored.features.some((feature) => feature.id === poi.id));
+  assert.ok(restored.features.some((feature) => feature.id === label.id));
+  assert.ok(restored.features.some((feature) => feature.id === smart.id));
+  assert.ok(restored.features.some((feature) => feature.id === part.id));
+
+  const restoredRoad = restored.features.find((feature) => feature.id === road.id);
+  assert.equal(restoredRoad.name, '梧桐路');
+  assert.deepEqual(restoredRoad.tags, { highway: 'residential', name: '梧桐路' });
+  assert.ok(restoredRoad.style);
+  assert.ok(restoredRoad.styleRanges);
+
+  const restoredLabel = restored.features.find((feature) => feature.id === label.id);
+  assert.equal(restoredLabel.name, '青屿市');
+  assert.equal(restoredLabel.geometry, 'point');
+
+  const restoredSmart = restored.features.find((feature) => feature.id === smart.id);
+  assert.equal(restoredSmart.extensions.smartRoad.enabled, true);
+
+  const relation = restored.relations.find((item) => item.id === 'legacy-admin');
+  assert.equal(relation.type, 'administrative-boundary');
+  assert.equal(relation.a, label.id);
+  assert.equal(relation.b, building.id);
+  assert.equal(restored.references.length, 1);
+});
+
+test('legacy flat projects still load and save as layered files', () => {
+  const legacy = JSON.parse(
+    readFileSync(new URL('../fixtures/v1.ofmp', import.meta.url), 'utf8'),
+  );
+  const runtime = validateProject(legacy);
+  assert.equal(runtime.schemaVersion, 6);
+  assert.equal(runtime.dataModelVersion, 2);
+
+  const layered = JSON.parse(serializeProject(runtime));
+  assert.equal(layered.schemaVersion, 6);
+  assert.equal(layered.dataModelVersion, 2);
+  assert.ok(layered.entities?.osm?.ways);
+  assert.equal(layered.features, undefined);
+
+  const restored = validateProject(layered);
+  assert.equal(restored.features.length, runtime.features.length);
+  assert.equal(restored.schemaVersion, 6);
+});
+
+test('serialized layered file contains no per-feature render fields in core ways', () => {
+  const { project, road } = fixtureProject();
+  const data = JSON.parse(serializeProject(project));
+  const way = data.entities.osm.ways[road.id];
+
+  assert.equal(way.style, undefined);
+  assert.equal(way.label, undefined);
+  assert.equal(way.display, undefined);
+  assert.ok(data.render.entities[`osm:way:${road.id}`]);
+});
+
+test('a point feature is persisted as one tagged OSM node', () => {
+  const project = createProject();
+  const poi = addFeature(project, 'cafe', points([10, 10]), {
+    name: '咖啡馆', tags: { name: '咖啡馆', note: 'first' },
+  });
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.osm.nodes[poi.nodes[0]].tags.name, '咖啡馆');
+  assert.equal(data.entities.osm.nodes[poi.nodes[0]].tags.note, 'first');
+  assert.equal(data.domain.osmMeta[`osm:node:${poi.nodes[0]}`].point, true);
+  assert.ok(data.render.entities[`osm:node:${poi.nodes[0]}`]);
+
+  const restored = validateProject(data);
+  const restoredPoi = restored.features.find((feature) => feature.id === poi.id);
+  assert.equal(restoredPoi.name, '咖啡馆');
+  assert.equal(restoredPoi.tags.note, 'first');
+  assert.equal(restoredPoi.category, 'cafe');
+});
+
+test('two point features on one node are rejected instead of silently merged', () => {
+  const project = createProject();
+  const first = addFeature(project, 'cafe', points([10, 10]), { tags: { name: 'A' } });
+  const second = addFeature(project, 'cafe', points([20, 20]), { tags: { name: 'B' } });
+  second.nodes = [...first.nodes];
+
+  assert.throws(() => serializeProject(project), /同一节点上存在多个点要素/);
+});
+
+test('multiple ways may share a node', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]), {});
+  const branch = addFeature(project, 'street', points([100, 0], [100, 100]), {});
+  branch.nodes[0] = road.nodes[1];
+  assert.equal(branch.nodes[0], road.nodes[1]);
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.osm.ways[road.id].nodes[1], road.nodes[1]);
+  assert.equal(data.entities.osm.ways[branch.id].nodes[0], road.nodes[1]);
+
+  const restored = validateProject(data);
+  assert.equal(restored.features.length, 2);
+});
+
+test('draft v6 files with a point table still load', () => {
+  const { project, poi } = fixtureProject();
+  const legacy = structuredClone(toLayeredProject(project));
+  const nodeRef = `osm:node:${poi.nodes[0]}`;
+  const featureId = legacy.domain.osmMeta[nodeRef].featureId;
+  legacy.entities.ofmp.points = {
+    [featureId]: { id: featureId, kind: 'point', anchor: nodeRef, exportPolicy: 'convertWithTags' },
+  };
+  legacy.domain.ofmpMeta[`ofmp:point:${featureId}`] = {
+    category: 'cafe',
+    tags: { amenity: 'cafe' },
+  };
+  delete legacy.domain.osmMeta[nodeRef];
+
+  const restored = fromLayeredProject(legacy);
+  assert.ok(restored.features.some((feature) => feature.id === featureId));
+});
+
+test('polygon holes stay in the OSM entity so a bare entities.osm export keeps them', () => {
+  const project = createProject();
+  const building = addFeature(project, 'building', points([0, 0], [10, 0], [10, 10], [0, 10]), {});
+  building.holes = [building.nodes.slice(0, 3)];
+
+  const data = JSON.parse(serializeProject(project));
+  assert.deepEqual(data.entities.osm.ways[building.id].holes, building.holes);
+  assert.equal(data.domain.osmMeta[`osm:way:${building.id}`].holes, undefined);
+
+  const restored = fromLayeredProject(data);
+  assert.deepEqual(restored.features.find((feature) => feature.id === building.id).holes, building.holes);
+});
+
+test('text exportPolicy is written from the feature instead of being forced', () => {
+  const project = createProject();
+  const text = addFeature(project, 'label_city', points([5, 5]), { name: '青屿市' });
+  text.extensions = { ...(text.extensions || {}), exportPolicy: 'skip' };
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.ofmp.texts[text.id].exportPolicy, 'skip');
+
+  const restored = fromLayeredProject(data);
+  assert.equal(restored.features.find((feature) => feature.id === text.id).extensions.exportPolicy, 'skip');
+});
+
+test('assembly parameters and generator live in the entity layer exactly once', () => {
+  const project = createProject();
+  const road = addFeature(project, 'primary', points([0, 0], [100, 0]), {
+    extensions: { smartRoad: { enabled: true, mode: 'divided' } },
+  });
+  road.extensions.smartFill = { kind: 'test' };
+
+  const data = JSON.parse(serializeProject(project));
+  const assembly = data.entities.ofmp.assemblies[road.id];
+  const meta = data.domain.ofmpMeta[`ofmp:assembly:${road.id}`];
+  assert.deepEqual(assembly.parameters, road.extensions.smartRoad);
+  assert.deepEqual(assembly.generator, { kind: 'test' });
+  assert.equal(meta.smartRoad, undefined);
+  assert.equal(meta.extensions?.smartFill, undefined);
+
+  const restored = fromLayeredProject(data);
+  const restoredRoad = restored.features.find((feature) => feature.id === road.id);
+  assert.deepEqual(restoredRoad.extensions.smartRoad, road.extensions.smartRoad);
+  assert.deepEqual(restoredRoad.extensions.smartFill, { kind: 'test' });
+});
+
+test('a newer schema or data model version is rejected instead of downgraded', () => {
+  const { project } = fixtureProject();
+  const nextSchema = JSON.parse(serializeProject(project));
+  nextSchema.schemaVersion = 7;
+  assert.equal(isLayeredProject(nextSchema), false);
+  assert.throws(() => validateProject(nextSchema), /不支持此项目版本/);
+
+  const nextModel = JSON.parse(serializeProject(project));
+  nextModel.dataModelVersion = 3;
+  assert.throws(() => validateProject(nextModel), /不支持此项目数据模型版本/);
+});
+
+test('relations without legacy a/b do not gain undefined keys', () => {
+  const project = createProject();
+  project.relations.push({ id: 'route-1', type: 'route', tags: { type: 'route' } });
+
+  const restored = fromLayeredProject(JSON.parse(serializeProject(project)));
+  const relation = restored.relations.find((item) => item.id === 'route-1');
+  assert.equal('a' in relation, false);
+  assert.equal('b' in relation, false);
+});
+
+test('guides without ids get a stable id that survives reordering', () => {
+  const project = createProject();
+  project.extensions.engineeringGuides = {
+    road: [{ type: 'line', a: { x: 0, y: 0 }, b: { x: 10, y: 0 } }, { type: 'arc' }],
+  };
+  validateProject(project);
+  const lineId = project.extensions.engineeringGuides.road[0].id;
+  assert.ok(lineId);
+
+  project.extensions.engineeringGuides.road.reverse();
+  validateProject(project);
+  assert.equal(project.extensions.engineeringGuides.road[1].id, lineId);
+});
+
+test('remembered authoring defaults live in the domain layer', () => {
+  const { project } = fixtureProject();
+  project.defaults = { cafe: { properties: { ref: 'remembered' }, level: 0 } };
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.defaults, undefined);
+  assert.deepEqual(data.domain.defaults, project.defaults);
+  assert.deepEqual(fromLayeredProject(data).defaults, project.defaults);
+
+  const legacy = structuredClone(data);
+  legacy.defaults = legacy.domain.defaults;
+  delete legacy.domain.defaults;
+  assert.deepEqual(fromLayeredProject(legacy).defaults, project.defaults);
+});
+
+test('OSM properties go to tags while editor-only properties stay in the domain', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]), {
+    tags: { highway: 'residential' },
+  });
+  road.properties.oneway = 'yes';
+  road.properties['custom:flag'] = '1';
+
+  const data = JSON.parse(serializeProject(project));
+  const way = data.entities.osm.ways[road.id];
+  const meta = data.domain.osmMeta[`osm:way:${road.id}`];
+  assert.equal(way.tags.oneway, 'yes');
+  assert.equal(way.tags['custom:flag'], undefined);
+  assert.equal(way.tags.surface, undefined, 'field defaults must not pollute OSM tags');
+  assert.equal(way.tags.lit, undefined);
+  assert.equal(meta.domainProperties['custom:flag'], '1');
+  assert.equal(meta.properties, undefined);
+
+  const restored = validateProject(data).features.find((feature) => feature.id === road.id);
+  assert.equal(restored.properties.oneway, 'yes');
+  assert.equal(restored.properties['custom:flag'], '1');
+});
+
+test('level and structure persist as OSM layer and bridge/tunnel tags', () => {
+  const project = createProject();
+  const bridge = addFeature(project, 'street', points([0, 0], [100, 0]));
+  bridge.level = 1;
+  bridge.structure = 'bridge';
+  const tunnel = addFeature(project, 'street', points([0, 20], [100, 20]));
+  tunnel.level = -1;
+  tunnel.structure = 'tunnel';
+  const ground = addFeature(project, 'street', points([0, 40], [100, 40]));
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.osm.ways[bridge.id].tags.layer, '1');
+  assert.equal(data.entities.osm.ways[bridge.id].tags.bridge, 'yes');
+  assert.equal(data.entities.osm.ways[tunnel.id].tags.layer, '-1');
+  assert.equal(data.entities.osm.ways[tunnel.id].tags.tunnel, 'yes');
+  assert.equal(data.entities.osm.ways[ground.id].tags.layer, undefined);
+  assert.equal(data.entities.osm.ways[ground.id].tags.bridge, undefined);
+  assert.equal(data.domain.osmMeta[`osm:way:${bridge.id}`].level, undefined);
+  assert.equal(data.domain.osmMeta[`osm:way:${bridge.id}`].structure, undefined);
+
+  const restored = fromLayeredProject(data);
+  const restoredBridge = restored.features.find((feature) => feature.id === bridge.id);
+  assert.equal(restoredBridge.level, 1);
+  assert.equal(restoredBridge.structure, 'bridge');
+  const restoredTunnel = restored.features.find((feature) => feature.id === tunnel.id);
+  assert.equal(restoredTunnel.level, -1);
+  assert.equal(restoredTunnel.structure, 'tunnel');
+  assert.equal(restored.features.find((feature) => feature.id === ground.id).structure, 'ground');
+});
+
+test('v1 layered files still expose properties and level/structure from the domain', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]));
+  const legacy = structuredClone(toLayeredProject(project));
+  legacy.dataModelVersion = 1;
+  const meta = legacy.domain.osmMeta[`osm:way:${road.id}`];
+  meta.properties = { oneway: 'yes', 'custom:flag': '1' };
+  meta.level = 2;
+  meta.structure = 'bridge';
+  delete meta.domainProperties;
+
+  const restored = fromLayeredProject(legacy).features.find((feature) => feature.id === road.id);
+  assert.equal(restored.properties.oneway, 'yes');
+  assert.equal(restored.properties['custom:flag'], '1');
+  assert.equal(restored.level, 2);
+  assert.equal(restored.structure, 'bridge');
+});
+
+test('pointFeatureAtNode finds the single point feature occupying a node', () => {
+  const project = createProject();
+  const poi = addFeature(project, 'cafe', points([10, 10]));
+  assert.equal(pointFeatureAtNode(project, poi.nodes[0])?.id, poi.id);
+  assert.equal(pointFeatureAtNode(project, 'missing'), null);
+
+  const label = addFeature(project, 'label_city', points([20, 20]), { name: '名称' });
+  assert.equal(pointFeatureAtNode(project, label.nodes[0]), null, 'text anchors are not point features');
+});

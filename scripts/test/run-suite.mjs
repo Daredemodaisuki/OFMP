@@ -6,6 +6,9 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const files = [
   "tests/engineering/radius-step-current.test.mjs",
   "tests/model/history-node-blocks-current.test.mjs",
+  "tests/entities/layered-projection.test.mjs",
+  "tests/entities/layered-schema.test.mjs",
+  "tests/electron/storage-layered.test.mjs",
   "tests/ui/name-library.test.mjs",
   "tests/ui/map-export.test.mjs",
   "tests/ui/layer-tools-map-check.test.mjs",

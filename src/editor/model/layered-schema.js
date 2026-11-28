@@ -1,0 +1,542 @@
+import { isTextFeature } from './catalog.js';
+import { propertyDisposition } from './properties.js';
+
+export const FILE_SCHEMA_VERSION = 6;
+export const DATA_MODEL_VERSION = 2;
+
+const clone = (value) => (value === undefined ? undefined : structuredClone(value));
+const hasKeys = (value) => value && Object.keys(value).length > 0;
+const osmMeta = (value) => {
+  if (!value) return null;
+  const { id, ...rest } = value;
+  return hasKeys(rest) ? rest : null;
+};
+const oidOf = (value) => {
+  const oid = value?.oid ?? value?.osm?.id;
+  return Number.isFinite(oid) ? oid : null;
+};
+const ref = (kind, id) => `osm:${kind}:${id}`;
+const nativeRef = (kind, id) => `ofmp:${kind}:${id}`;
+const extra = (value, known) =>
+  Object.fromEntries(Object.entries(value || {}).filter(([key]) => !known.has(key)));
+
+const FEATURE_KEYS = new Set([
+  'id', 'category', 'geometry', 'nodes', 'holes', 'name', 'level', 'structure',
+  'style', 'styleRanges', 'label', 'display', 'tags', 'properties',
+  'spans', 'routeMembers', 'extensions', 'oid', 'osm',
+]);
+const NODE_KEYS = new Set(['x', 'y', 'tags', 'oid', 'osm']);
+const RELATION_KEYS = new Set([
+  'id', 'oid', 'type', 'a', 'b', 'name', 'tags', 'members', 'osm', 'extensions',
+]);
+
+const renderEntry = (feature) => ({
+  style: clone(feature.style || {}),
+  styleRanges: clone(feature.styleRanges || []),
+  label: clone(feature.label || {}),
+  display: clone(feature.display || {}),
+});
+
+const tagValue = (value) => (typeof value === 'string' ? value : String(value));
+const tagPresent = (value) => value != null && value !== '' && value !== 'no' && value !== 'false';
+
+/**
+ * Split editor properties into their OSM tag view and the OFMP-only remainder,
+ * then derive the OSM structure tags from level/structure.
+ */
+function osmViewOf(feature) {
+  const tags = clone(feature.tags || {});
+  const domainProperties = {};
+  for (const [key, value] of Object.entries(feature.properties || {})) {
+    const disposition = propertyDisposition(feature.category, key, value);
+    if (disposition === 'tag' || disposition === 'fixed') tags[key] = tagValue(value);
+    else if (disposition === 'domain') domainProperties[key] = value;
+  }
+  const level = Number.isFinite(feature.level) ? feature.level : 0;
+  if (level === 0) delete tags.layer;
+  else tags.layer = String(level);
+  if (feature.structure === 'bridge') {
+    tags.bridge = 'yes';
+    delete tags.tunnel;
+  } else if (feature.structure === 'tunnel') {
+    tags.tunnel = 'yes';
+    delete tags.bridge;
+  } else {
+    delete tags.bridge;
+    delete tags.tunnel;
+  }
+  return { tags, domainProperties };
+}
+
+const levelOfTags = (tags, fallback) => {
+  const level = Number.parseInt(tags?.layer, 10);
+  return Number.isFinite(level) ? level : (fallback ?? 0);
+};
+const structureOfTags = (tags, fallback) =>
+  tagPresent(tags?.tunnel) ? 'tunnel' : tagPresent(tags?.bridge) ? 'bridge' : (fallback ?? 'ground');
+
+export function isLayeredProject(value) {
+  return (
+    value?.format === 'ofmp' &&
+    value.schemaVersion === FILE_SCHEMA_VERSION &&
+    !!value.entities &&
+    !Array.isArray(value.features)
+  );
+}
+
+/**
+ * Convert the flat runtime project into the layered on-disk format.
+ *
+ * The runtime stays flat for compatibility with the existing editor; this
+ * function is the persistence boundary. It is intentionally lossless: fields
+ * that have not yet been assigned a permanent layer are kept in domain meta
+ * (extensions/extra) rather than dropped.
+ */
+export function toLayeredProject(project) {
+  const entities = {
+    osm: { nodes: {}, ways: {}, relations: {} },
+    ofmp: { assemblies: {}, texts: {}, guides: {} },
+  };
+  const domain = {
+    nodeMeta: {},
+    osmMeta: {},
+    ofmpMeta: {},
+    featureOrder: [],
+    // Remembered per-category authoring defaults are editor domain state.
+    defaults: clone(project.defaults || {}),
+  };
+  const render = {
+    entities: {},
+    layers: {
+      styles: clone(project.styles || {}),
+      display: clone(project.extensions?.display || {}),
+      stylePolicies: clone(project.extensions?.stylePolicies || {}),
+      styleTheme: clone(project.extensions?.styleTheme || {}),
+    },
+    assets: {
+      references: clone(project.references || []),
+    },
+  };
+
+  // One OSM node carries exactly one point feature's tags. Ways may share a
+  // node, but a second point feature on the same node is not representable.
+  const pointTagsByNode = new Map();
+  for (const feature of project.features || []) {
+    if (feature.geometry !== 'point' || isTextFeature(feature)) continue;
+    const nodeId = feature.nodes?.[0];
+    if (!nodeId) continue;
+    if (pointTagsByNode.has(nodeId))
+      throw Error('同一节点上存在多个点要素，请先分离后再保存');
+    pointTagsByNode.set(nodeId, osmViewOf(feature).tags);
+  }
+
+  for (const [id, node] of Object.entries(project.nodes || {})) {
+    entities.osm.nodes[id] = {
+      id,
+      oid: oidOf(node),
+      x: node.x,
+      y: node.y,
+      tags: { ...(pointTagsByNode.get(id) || {}) },
+      osm: osmMeta(node.osm),
+    };
+    const rest = extra(node, NODE_KEYS);
+    if (hasKeys(rest)) domain.nodeMeta[id] = { extra: rest };
+  }
+
+  for (const feature of project.features || []) {
+    domain.featureOrder.push(feature.id);
+    const baseMeta = {
+      category: feature.category,
+      geometry: feature.geometry,
+      displayName: feature.name || undefined,
+      extra: extra(feature, FEATURE_KEYS),
+    };
+    // Native entities have no OSM tags to carry these fields, so they keep the
+    // full editor view in the domain layer.
+    const nativeMeta = {
+      ...baseMeta,
+      properties: clone(feature.properties || {}),
+      level: feature.level,
+      structure: feature.structure,
+      spans: clone(feature.spans || []),
+      routeMembers: clone(feature.routeMembers || []),
+    };
+    const { tags: osmTags, domainProperties } = osmViewOf(feature);
+    const osmMetaEntry = {
+      ...baseMeta,
+      ...(hasKeys(domainProperties) ? { domainProperties } : {}),
+      spans: clone(feature.spans || []),
+      routeMembers: clone(feature.routeMembers || []),
+    };
+
+    if (isTextFeature(feature)) {
+      const anchor = feature.nodes?.[0] ? ref('node', feature.nodes[0]) : null;
+      entities.ofmp.texts[feature.id] = {
+        id: feature.id,
+        kind: 'text',
+        anchor,
+        text: feature.name || feature.tags?.name || '',
+        exportPolicy: feature.extensions?.exportPolicy || 'convertWithTags',
+      };
+      domain.ofmpMeta[nativeRef('text', feature.id)] = {
+        ...nativeMeta,
+        tags: clone(feature.tags || {}),
+        extensions: clone(feature.extensions || {}),
+      };
+      render.entities[nativeRef('text', feature.id)] = renderEntry(feature);
+      continue;
+    }
+
+    if (feature.extensions?.smartRoad?.enabled) {
+      const members = (project.features || [])
+        .filter((part) => part.extensions?.smartPart?.parent === feature.id)
+        .map((part) => ({
+          role: part.extensions.smartPart.role || 'member',
+          ref: part.geometry === 'point' ? ref('node', part.nodes?.[0]) : ref('way', part.id),
+          refKind: part.geometry === 'point' ? 'node' : 'way',
+          id: part.id,
+        }));
+      const { smartRoad, smartFill, ...restExtensions } = feature.extensions || {};
+      entities.ofmp.assemblies[feature.id] = {
+        id: feature.id,
+        kind: 'roadAssembly',
+        axis: { nodes: [...(feature.nodes || [])] },
+        members,
+        parameters: clone(smartRoad) || {},
+        generator: clone(smartFill) || null,
+        exportPolicy: 'flatten',
+      };
+      domain.ofmpMeta[nativeRef('assembly', feature.id)] = {
+        ...nativeMeta,
+        tags: osmTags,
+        extensions: clone(restExtensions),
+      };
+      render.entities[nativeRef('assembly', feature.id)] = renderEntry(feature);
+      continue;
+    }
+
+    if (feature.geometry === 'point') {
+      const nodeId = feature.nodes?.[0];
+      if (!nodeId) continue;
+      domain.osmMeta[ref('node', nodeId)] = {
+        ...osmMetaEntry,
+        featureId: feature.id,
+        point: true,
+        holes: [],
+        extensions: clone(feature.extensions || {}),
+      };
+      render.entities[ref('node', nodeId)] = renderEntry(feature);
+      continue;
+    }
+
+    if (feature.geometry === 'line' || feature.geometry === 'polygon') {
+      entities.osm.ways[feature.id] = {
+        id: feature.id,
+        oid: oidOf(feature),
+        nodes: [...(feature.nodes || [])],
+        holes: clone(feature.holes || []),
+        tags: osmTags,
+        osm: osmMeta(feature.osm),
+      };
+      domain.osmMeta[ref('way', feature.id)] = {
+        ...osmMetaEntry,
+        extensions: clone(feature.extensions || {}),
+      };
+      render.entities[ref('way', feature.id)] = renderEntry(feature);
+    }
+  }
+
+  for (const relation of project.relations || []) {
+    entities.osm.relations[relation.id] = {
+      id: relation.id,
+      oid: oidOf(relation),
+      tags: clone(relation.tags || { type: relation.type }),
+      members: clone(relation.members || []),
+      osm: osmMeta(relation.osm),
+    };
+    domain.osmMeta[ref('relation', relation.id)] = {
+      category: relation.type,
+      name: relation.name || undefined,
+      legacy: {
+        type: relation.type,
+        ...(relation.a !== undefined ? { a: relation.a } : {}),
+        ...(relation.b !== undefined ? { b: relation.b } : {}),
+      },
+      extensions: clone(relation.extensions || {}),
+      extra: extra(relation, RELATION_KEYS),
+    };
+  }
+
+  const guides = project.extensions?.engineeringGuides;
+  if (guides && typeof guides === 'object') {
+    for (const [scope, list] of Object.entries(guides)) {
+      if (!Array.isArray(list)) continue;
+      list.forEach((guide, index) => {
+        const id = guide?.id || `guide-${scope}-${index}`;
+        entities.ofmp.guides[id] = {
+          id,
+          kind: 'guide',
+          scope,
+          geometry: clone(guide),
+          exportPolicy: guide?.exportPolicy || 'skip',
+        };
+      });
+    }
+  }
+
+  const { display, stylePolicies, styleTheme, engineeringGuides, ...extensions } =
+    project.extensions || {};
+
+  return {
+    format: 'ofmp',
+    schemaVersion: FILE_SCHEMA_VERSION,
+    dataModelVersion: DATA_MODEL_VERSION,
+    id: project.id,
+    name: project.name,
+    coordinateSystem: clone(project.coordinateSystem),
+    extent: clone(project.extent),
+    entities,
+    domain,
+    render,
+    extensions,
+  };
+}
+
+export function serializeProject(project) {
+  return JSON.stringify(toLayeredProject(project), null, 2);
+}
+
+/**
+ * Rehydrate the layered file into the flat runtime project used by the current
+ * editor. This keeps the existing rendering/editing/history code working while
+ * the persisted format is already layered.
+ */
+export function fromLayeredProject(data) {
+  if (!isLayeredProject(data)) return data;
+
+  const domain = data.domain || {};
+  const render = data.render || {};
+  const renderEntities = render.entities || {};
+  const nodes = {};
+
+  for (const [id, node] of Object.entries(data.entities?.osm?.nodes || {})) {
+    const meta = domain.nodeMeta?.[id] || {};
+    nodes[id] = {
+      x: node.x,
+      y: node.y,
+      ...(clone(meta.extra) || {}),
+      ...(Number.isFinite(node.oid) ? { oid: node.oid } : {}),
+      ...(node.osm ? { osm: clone(node.osm) } : {}),
+    };
+  }
+
+  const features = [];
+  const add = (feature) => {
+    if (feature?.id) features.push(feature);
+  };
+  const styleOf = (key) => renderEntities[key] || {};
+
+  for (const [id, way] of Object.entries(data.entities?.osm?.ways || {})) {
+    const meta = domain.osmMeta?.[ref('way', id)] || {};
+    const style = styleOf(ref('way', id));
+    const tags = clone(way.tags || {});
+    add({
+      id,
+      category: meta.category,
+      geometry: meta.geometry || 'line',
+      nodes: [...(way.nodes || [])],
+      holes: clone(way.holes ?? meta.holes ?? []),
+      name: meta.displayName || tags.name || '',
+      level: levelOfTags(tags, meta.level),
+      structure: structureOfTags(tags, meta.structure),
+      style: clone(style.style || {}),
+      styleRanges: clone(style.styleRanges || []),
+      label: clone(style.label || {}),
+      display: clone(style.display || {}),
+      tags,
+      properties: clone(meta.domainProperties ?? meta.properties ?? {}),
+      spans: clone(meta.spans || []),
+      routeMembers: clone(meta.routeMembers || []),
+      extensions: clone(meta.extensions || {}),
+      ...(clone(meta.extra) || {}),
+      ...(Number.isFinite(way.oid) ? { oid: way.oid } : {}),
+      ...(way.osm ? { osm: clone(way.osm) } : {}),
+    });
+  }
+
+  for (const [key, meta] of Object.entries(domain.osmMeta || {})) {
+    if (!meta?.point || !key.startsWith('osm:node:')) continue;
+    const nodeId = key.slice('osm:node:'.length);
+    const node = data.entities?.osm?.nodes?.[nodeId];
+    if (!node) continue;
+    const style = styleOf(key);
+    const tags = clone(node.tags || {});
+    add({
+      id: meta.featureId || nodeId,
+      category: meta.category,
+      geometry: 'point',
+      nodes: [nodeId],
+      holes: [],
+      name: meta.displayName || tags.name || '',
+      level: levelOfTags(tags, meta.level),
+      structure: structureOfTags(tags, meta.structure),
+      style: clone(style.style || {}),
+      styleRanges: clone(style.styleRanges || []),
+      label: clone(style.label || {}),
+      display: clone(style.display || {}),
+      tags,
+      properties: clone(meta.domainProperties ?? meta.properties ?? {}),
+      spans: [],
+      routeMembers: [],
+      extensions: clone(meta.extensions || {}),
+      ...(clone(meta.extra) || {}),
+    });
+  }
+
+  for (const [id, assembly] of Object.entries(data.entities?.ofmp?.assemblies || {})) {
+    const meta = domain.ofmpMeta?.[nativeRef('assembly', id)] || {};
+    const style = styleOf(nativeRef('assembly', id));
+    add({
+      id,
+      category: meta.category,
+      geometry: meta.geometry || 'line',
+      nodes: [...(assembly.axis?.nodes || [])],
+      holes: [],
+      name: meta.displayName || meta.tags?.name || '',
+      level: meta.level ?? 0,
+      structure: meta.structure ?? 'ground',
+      style: clone(style.style || {}),
+      styleRanges: clone(style.styleRanges || []),
+      label: clone(style.label || {}),
+      display: clone(style.display || {}),
+      tags: clone(meta.tags || {}),
+      properties: clone(meta.properties || {}),
+      spans: clone(meta.spans || []),
+      routeMembers: clone(meta.routeMembers || []),
+      extensions: {
+        ...clone(meta.extensions || {}),
+        ...(hasKeys(assembly.parameters)
+          ? { smartRoad: clone(assembly.parameters) }
+          : meta.smartRoad ? { smartRoad: clone(meta.smartRoad) } : {}),
+        ...(assembly.generator ? { smartFill: clone(assembly.generator) } : {}),
+      },
+      ...(clone(meta.extra) || {}),
+    });
+  }
+
+  for (const [id, text] of Object.entries(data.entities?.ofmp?.texts || {})) {
+    const meta = domain.ofmpMeta?.[nativeRef('text', id)] || {};
+    const style = styleOf(nativeRef('text', id));
+    const nodeId = text.anchor?.startsWith('osm:node:')
+      ? text.anchor.slice('osm:node:'.length)
+      : null;
+    const extensions = clone(meta.extensions || {});
+    if (text.exportPolicy && text.exportPolicy !== 'convertWithTags')
+      extensions.exportPolicy = text.exportPolicy;
+    else delete extensions.exportPolicy;
+    add({
+      id,
+      category: meta.category,
+      geometry: 'point',
+      nodes: nodeId ? [nodeId] : [],
+      holes: [],
+      name: text.text || meta.displayName || '',
+      level: meta.level ?? 0,
+      structure: meta.structure ?? 'ground',
+      style: clone(style.style || {}),
+      styleRanges: clone(style.styleRanges || []),
+      label: clone(style.label || {}),
+      display: clone(style.display || {}),
+      tags: clone(meta.tags || {}),
+      properties: clone(meta.properties || {}),
+      spans: [],
+      routeMembers: [],
+      extensions,
+      ...(clone(meta.extra) || {}),
+    });
+  }
+
+  for (const [id, point] of Object.entries(data.entities?.ofmp?.points || {})) {
+    // Compatibility with v6 files written while point features had their own
+    // native table; the node key is authoritative again.
+    const meta = domain.ofmpMeta?.[nativeRef('point', id)] || {};
+    const style = styleOf(nativeRef('point', id));
+    const nodeId = point.anchor?.startsWith('osm:node:')
+      ? point.anchor.slice('osm:node:'.length)
+      : null;
+    const tags = hasKeys(meta.tags)
+      ? clone(meta.tags)
+      : clone(data.entities?.osm?.nodes?.[nodeId]?.tags || {});
+    add({
+      id,
+      category: meta.category,
+      geometry: 'point',
+      nodes: nodeId ? [nodeId] : [],
+      holes: [],
+      name: meta.displayName || tags.name || '',
+      level: levelOfTags(tags, meta.level),
+      structure: structureOfTags(tags, meta.structure),
+      style: clone(style.style || {}),
+      styleRanges: clone(style.styleRanges || []),
+      label: clone(style.label || {}),
+      display: clone(style.display || {}),
+      tags,
+      properties: clone(meta.domainProperties ?? meta.properties ?? {}),
+      spans: clone(meta.spans || []),
+      routeMembers: [],
+      extensions: clone(meta.extensions || {}),
+      ...(clone(meta.extra) || {}),
+    });
+  }
+
+  const order = new Map((domain.featureOrder || []).map((id, index) => [id, index]));
+  features.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+
+  const relations = [];
+  for (const [id, relation] of Object.entries(data.entities?.osm?.relations || {})) {
+    const meta = domain.osmMeta?.[ref('relation', id)] || {};
+    const legacy = meta.legacy || {};
+    const type = legacy.type || relation.tags?.type;
+    relations.push({
+      id,
+      ...(type ? { type } : {}),
+      ...(legacy.a !== undefined ? { a: legacy.a } : {}),
+      ...(legacy.b !== undefined ? { b: legacy.b } : {}),
+      ...(meta.name ? { name: meta.name } : {}),
+      ...(hasKeys(relation.tags) ? { tags: clone(relation.tags) } : {}),
+      ...(relation.members?.length ? { members: clone(relation.members) } : {}),
+      ...(Number.isFinite(relation.oid) ? { oid: relation.oid } : {}),
+      ...(relation.osm ? { osm: clone(relation.osm) } : {}),
+      ...(hasKeys(meta.extensions) ? { extensions: clone(meta.extensions) } : {}),
+      ...(clone(meta.extra) || {}),
+    });
+  }
+
+  const engineeringGuides = {};
+  for (const guide of Object.values(data.entities?.ofmp?.guides || {})) {
+    (engineeringGuides[guide.scope] ??= []).push(clone(guide.geometry));
+  }
+
+  return {
+    format: 'ofmp',
+    schemaVersion: FILE_SCHEMA_VERSION,
+    dataModelVersion: DATA_MODEL_VERSION,
+    id: data.id,
+    name: data.name,
+    coordinateSystem: clone(data.coordinateSystem),
+    extent: clone(data.extent),
+    nodes,
+    features,
+    references: clone(render.assets?.references || []),
+    relations,
+    styles: clone(render.layers?.styles || {}),
+    defaults: clone(data.domain?.defaults ?? data.defaults ?? {}),
+    extensions: {
+      ...clone(data.extensions || {}),
+      ...(render.layers?.display ? { display: clone(render.layers.display) } : {}),
+      ...(render.layers?.stylePolicies ? { stylePolicies: clone(render.layers.stylePolicies) } : {}),
+      ...(render.layers?.styleTheme ? { styleTheme: clone(render.layers.styleTheme) } : {}),
+      ...(Object.keys(engineeringGuides).length ? { engineeringGuides } : {}),
+    },
+  };
+}
