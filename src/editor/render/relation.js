@@ -1,7 +1,12 @@
 import { osmRef } from '../entities/ref.js';
 import { pointInPolygon } from '../geometry/line-math.js';
 import { layerOpacity } from '../model/layer-opacity.js';
-import { RELATION_DEFAULT_STYLES, relationCategoryOf, relationTypeOf } from '../model/relation-catalog.js';
+import {
+  RELATION_DEFAULT_STYLES,
+  relationAreaCategory,
+  relationCategoryOf,
+  relationTypeOf,
+} from '../model/relation-catalog.js';
 import { memberId, relationMembers } from '../model/relation-model.js';
 import { esc } from './render.js';
 
@@ -214,6 +219,7 @@ const styleRangesAt = (ranges, zoom) => {
  */
 export function relationLayerState(project, relation) {
   const category = relationCategoryOf(relationTypeOf(relation));
+  const areaCategory = relationAreaCategory(relation);
   const layers = project?.extensions?.layers || {};
   const hidden = new Set(layers.hidden || []);
   const locked = new Set(layers.locked || []);
@@ -225,12 +231,15 @@ export function relationLayerState(project, relation) {
   const ownOpacity = number(display.opacity);
   const opacity = clampOpacity(
     layerOpacity(project, category) * layerOpacity(project, `group:${RELATION_GROUP}`) *
+      (areaCategory ? layerOpacity(project, areaCategory) : 1) *
       (ownOpacity == null ? 1 : ownOpacity),
   );
   return {
     category,
+    areaCategory,
     hidden:
       hidden.has(category) || hidden.has(`group:${RELATION_GROUP}`) ||
+      (areaCategory ? hidden.has(areaCategory) : false) ||
       display.hidden === true || display.visible === false,
     locked:
       locked.has(category) || locked.has(`group:${RELATION_GROUP}`) || display.locked === true,
@@ -338,8 +347,14 @@ export function relationMarkup(
       ...geometry.rings.map((ring) => ringPath(project, ring.nodes)),
       ...geometry.rings.flatMap((ring) => ring.holes.map((hole) => ringPath(project, hole))),
     ].join('');
+    // OSM 常把 natural/landuse 等面积标签放在 multipolygon 关系上。命中内置
+    // 面图层时按该图层的填充色绘制，否则保持关系默认淡色覆盖。
+    const areaCategory = relationAreaCategory(relation);
+    const authored = relationRenderFields(project, relation).style.color;
+    const areaColor = !authored && areaCategory ? project?.styles?.[areaCategory]?.color : null;
+    const fill = selected || !areaColor ? color : areaColor;
     if (path)
-      body = `<path d="${path}" fill="${esc(color)}" fill-opacity="${selected ? 0.28 : 0.16}" fill-rule="evenodd" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round"/>`;
+      body = `<path d="${path}" fill="${esc(fill)}" fill-opacity="${selected ? 0.28 : areaColor ? 0.55 : 0.16}" fill-rule="evenodd" stroke="${esc(fill)}" stroke-width="${width}" stroke-linejoin="round"/>`;
     for (const chain of geometry.open) body += pathMarkup(project, { paths: [{ nodes: chain }], points: [] }, common, color, scale, selected);
   } else if (geometry.kind === 'restriction') {
     body = restrictionMarkup(geometry, common, color, scale, selected);
