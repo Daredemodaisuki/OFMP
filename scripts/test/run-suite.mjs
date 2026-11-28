@@ -8,6 +8,8 @@ const files = [
   "tests/model/history-node-blocks-current.test.mjs",
   "tests/entities/layered-projection.test.mjs",
   "tests/entities/layered-schema.test.mjs",
+  "tests/entities/runtime-layered.test.mjs",
+  "tests/entities/runtime-adapter.test.mjs",
   "tests/electron/storage-layered.test.mjs",
   "tests/ui/name-library.test.mjs",
   "tests/ui/map-export.test.mjs",
