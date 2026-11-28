@@ -25,6 +25,13 @@
     if (port) port.postMessage(message);
     else waiting.push(message);
   });
+  let startupPending = true;
+  window.addEventListener('error', (event) => {
+    if (!startupPending) return;
+    const script = event.target?.tagName === 'SCRIPT';
+    if (!script && !event.message) return;
+    void call('startupFailed', { reason: String(event.message || event.target.src).slice(0, 500) }).catch(() => {});
+  }, true);
   const acceptsKeyboard = element => element?.matches(
     'input:not([type=button],[type=submit],[type=range],[type=checkbox],[type=radio],[type=color],[type=file],[type=hidden],[readonly]), textarea:not([readonly]), [contenteditable=true]',
   );
@@ -35,7 +42,7 @@
     });
   });
   window.desktop = {
-    startupReady: () => call('startupReady'),
+    startupReady: () => call('startupReady').then(() => { startupPending = false; }),
     openProject: () => call('open'),
     projectOpened: (token) => call('opened', { token }),
     saveProject: (name, data, saveAs, projectId) => call('saveProject', { name, data, saveAs, projectId }),

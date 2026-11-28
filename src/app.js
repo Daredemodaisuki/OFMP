@@ -1,3 +1,4 @@
+import './webview-compat.js';
 import { isCustomObjectCategory } from './editor/model/project-catalog.js';
 import { mobileSheet, mobilePropertyGroups } from './editor/ui/android-property-sheet.js';
 import { canvasColor } from './editor/model/style-theme.js';
@@ -9530,9 +9531,10 @@ async function loadRecoveredPlanetEdit(local, parent, view, filePath = '') {
   return resumed;
 }
 if (mobile) {
-  void startScreen.show().finally(() => {
-    requestAnimationFrame(() => { void window.desktop?.startupReady?.(); });
-  });
+  // The home buttons are rendered synchronously. A blocked IndexedDB request
+  // must not hold the native splash screen over them.
+  void startScreen.show();
+  void window.desktop?.startupReady?.();
   void preloadStartupNames();
   void window.desktop?.recover?.().then(async saved => {
     if (saved && startScreen.active()) {

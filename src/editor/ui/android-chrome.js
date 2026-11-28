@@ -91,19 +91,25 @@ function updateCompactSelect(input) {
 
 function configureCompactTool(panel) {
   const tool = panel.dataset.panel;
-  let selectors;
+  let selectors = '.button-row';
+  let labelFields;
+  let buttonRowFields;
   if (tool === 'junction') {
-    selectors = 'label:has(input[type=range]), .button-row';
+    labelFields = 'input[type=range]';
   } else if (tool === 'railway') {
-    selectors = '.railway-side-options, .platform-mode-controls, .platform-shape-controls, label:has(#railwaySpacing, #railwayCount, #turnoutNumber, #turnoutRadius, [data-platform-param=width], [data-platform-param=maxWidth]), #railwayLayoutApply, #platformDraw';
+    selectors = '.railway-side-options, .platform-mode-controls, .platform-shape-controls, #railwayLayoutApply, #platformDraw';
+    labelFields = '#railwaySpacing, #railwayCount, #turnoutNumber, #turnoutRadius, [data-platform-param=width], [data-platform-param=maxWidth]';
   } else if (tool === 'fill') {
-    selectors = '.fill-subtabs, label:has([data-fill-layer], [data-fill-mode], [data-fill-style], [data-scatter-category], [data-scatter-range]), .button-row:has([data-fill-draw], [data-fill-regenerate]), [data-fill-draw]';
+    selectors = '.fill-subtabs, [data-fill-draw]';
+    labelFields = '[data-fill-layer], [data-fill-mode], [data-fill-style], [data-scatter-category], [data-scatter-range]';
+    buttonRowFields = '[data-fill-draw], [data-fill-regenerate]';
   } else if (panel.matches('.geometry-tool-form')) {
     selectors = '.geometry-tool-fields, .button-row';
-  } else {
-    selectors = '.button-row';
   }
-  const controls = [...panel.querySelectorAll(selectors)];
+  const controls = [...panel.querySelectorAll(`${selectors}, label, .button-row`)].filter(control =>
+    control.matches(selectors) ||
+    (labelFields && control.matches('label') && control.querySelector(labelFields)) ||
+    (buttonRowFields && control.matches('.button-row') && control.querySelector(buttonRowFields)));
   for (const control of controls) {
     control.dataset.androidCompact = '';
     if (control.matches('label')) {
@@ -226,7 +232,8 @@ export function installAndroidToolOptions(viewport, engineeringBar, closeTool, r
     const engineering = panel?.dataset.panel === 'engineering';
     if (engineering) engineeringBar.querySelector('.engineering-actions').insertBefore(settings, engineeringBar.querySelector('#engineeringCancel'));
     else if (panel && !dialog.open) {
-      const canCollapse = panel.dataset.panel === 'fill' || panel.matches('.railway-layout:has(#turnoutNumber), .railway-platform');
+      const canCollapse = panel.dataset.panel === 'fill' || panel.matches('.railway-platform') ||
+        (panel.matches('.railway-layout') && panel.querySelector('#turnoutNumber'));
       dock.replaceChildren(panel, settings, ...(canCollapse ? [collapse] : []));
     }
     dock.hidden = !panel || engineering || dialog.open;

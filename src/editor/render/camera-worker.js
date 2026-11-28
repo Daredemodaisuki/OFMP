@@ -1,3 +1,4 @@
+import '../../webview-compat.js';
 import { drawing } from './render.js';
 import { VectorTileCache } from './tiles.js';
 import { category } from '../model/model.js';

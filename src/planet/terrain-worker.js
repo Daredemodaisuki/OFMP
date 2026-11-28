@@ -1,3 +1,4 @@
+import '../webview-compat.js';
 import { terrainContours } from './terrain.js';
 import { mosaicTerrainContours } from './terrain-mosaic.js';
 
