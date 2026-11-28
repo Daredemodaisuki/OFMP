@@ -60,6 +60,43 @@ export function buildRelationIndex(project) {
 }
 
 /**
+ * Relations that should be materialized into a planet window.
+ *
+ * Legacy `{a, b}` records need both endpoints in the window. General relations
+ * are included as soon as one member (or an included child relation) is
+ * available, so a route/boundary that crosses the window still draws its local
+ * part; missing members are simply absent from the window geometry.
+ */
+export function relationsInWindow(project, available, { detached = false } = {}) {
+  const relations = project?.relations || [];
+  const included = new Set();
+  for (const relation of relations) {
+    if (!relation?.id) continue;
+    const endpoints = [relation.a, relation.b].filter((id) => id !== undefined);
+    if (endpoints.length && endpoints.every((id) => available.has(id))) included.add(relation.id);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const relation of relations) {
+      if (!relation?.id || included.has(relation.id)) continue;
+      const members = relationMembers(project, relation);
+      if (!members.length) continue;
+      const touched = members.some((member) =>
+        member.type === 'relation'
+          ? included.has(memberId(member))
+          : available.has(memberId(member)));
+      if (!touched) continue;
+      included.add(relation.id);
+      changed = true;
+    }
+  }
+  return relations
+    .filter((relation) => included.has(relation.id))
+    .map((relation) => (detached ? structuredClone(relation) : relation));
+}
+
+/**
  * Return relation cycles, e.g. `[[a, b, a]]`. Restriction/route hierarchies are
  * supposed to be a DAG; a cycle would make recursive rendering and download
  * never terminate.

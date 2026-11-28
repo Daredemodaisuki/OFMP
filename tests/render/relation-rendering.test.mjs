@@ -10,6 +10,8 @@ const {
   relationGeometry,
   relationLayerMarkup,
   relationMarkup,
+  relationLayerState,
+  relationVisibleAtZoom,
   stitchChains,
 } = await import('../../src/editor/render/relation.js');
 
@@ -182,4 +184,58 @@ test('layer markup draws every relation in project order', () => {
   assert.match(markup, /data-relation-id="mp"/);
   assert.match(markup, /fill-opacity="0.28"/);
   assert.equal(relationLayerMarkup(createProject()), '');
+});
+
+function routeFixture() {
+  const project = createProject();
+  putNodes(project, [['a', 0, 0], ['b', 10, 0]]);
+  const way = line(project, ['a', 'b']);
+  project.relations.push({
+    id: 'route',
+    tags: { type: 'route', route: 'bus' },
+    members: [{ type: 'way', ref: way.id, role: '' }],
+  });
+  return { project, relation: project.relations[0] };
+}
+
+test('relation layers honour visibility, lock, opacity and zoom limits', () => {
+  const { project, relation } = routeFixture();
+  project.extensions.layers = { hidden: ['relation_route'] };
+  assert.equal(relationLayerState(project, relation).hidden, true);
+  assert.equal(relationVisibleAtZoom(project, relation), false);
+  assert.equal(relationMarkup(project, relation, { scale: 1 }), '');
+  assert.equal(hitRelation(project, { x: 5, y: 0 }, { tolerance: 1 }), null);
+
+  delete project.extensions.layers;
+  relation.display = { opacity: 0.5, minZoom: 10, maxZoom: 18 };
+  project.extensions.layers = { opacity: { relation_route: 0.5 } };
+  assert.equal(relationLayerState(project, relation).opacity, 0.25);
+  assert.equal(relationVisibleAtZoom(project, relation, 8), false);
+  assert.equal(relationVisibleAtZoom(project, relation, 12), true);
+  assert.equal(relationVisibleAtZoom(project, relation, 20), false);
+  assert.match(relationMarkup(project, relation, { scale: 1, zoom: 12 }), /opacity="0.25"/);
+
+  project.extensions.layers = { locked: ['relation_route'] };
+  assert.equal(relationLayerState(project, relation).locked, true);
+  assert.equal(hitRelation(project, { x: 5, y: 0 }, { tolerance: 1 }), null);
+  assert.match(relationMarkup(project, relation, { scale: 1 }), /data-relation-id="route"/);
+});
+
+test('relation style ranges and pseudo-category styles resolve at zoom', () => {
+  const { project, relation } = routeFixture();
+  project.styles.relation_route = { color: '#123456', widthPx: 4 };
+  project.extensions.display.styleRanges = {
+    relation_route: [{ minZoom: 0, maxZoom: 10, style: { widthPx: 7 } }],
+  };
+
+  const close = relationMarkup(project, relation, { scale: 1, zoom: 5 });
+  assert.match(close, /stroke="#123456"/);
+  assert.match(close, /stroke-width="7"/);
+
+  const far = relationMarkup(project, relation, { scale: 1, zoom: 14 });
+  assert.match(far, /stroke-width="4"/);
+
+  relation.style = { color: '#654321', widthPx: 9 };
+  assert.match(relationMarkup(project, relation, { scale: 1, zoom: 14 }), /stroke="#654321"/);
+  assert.match(relationMarkup(project, relation, { scale: 1, zoom: 14 }), /stroke-width="9"/);
 });

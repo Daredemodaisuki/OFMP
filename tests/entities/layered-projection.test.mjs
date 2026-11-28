@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 
-const { createProject, addFeature } = await import('../../src/editor/model/model.js');
+const { createProject, addFeature, validateProject } = await import('../../src/editor/model/model.js');
+const { serializeProject } = await import('../../src/editor/model/layered-schema.js');
 const { layeredProject, createEntityIndex, findByOid, nativeEntity, osmEntity, osmRef, ofmpRef } = await import(
   '../../src/editor/entities/index.js'
 );
@@ -239,4 +240,18 @@ test('paint resolution reads the render layer through the lookup seam', () => {
     },
   };
   assert.equal(resolvedStyle(project, line).color, '#123456');
+});
+
+test('a missing render layer falls back to layer styles instead of blocking the project', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [10, 0]));
+  const data = JSON.parse(serializeProject(project));
+  delete data.render.entities;
+
+  const restored = validateProject(data);
+  const feature = restored.features.find((item) => item.id === road.id);
+  assert.ok(feature);
+  const style = resolvedStyle(restored, feature);
+  assert.ok(style.color);
+  assert.ok(Number.isFinite(Number(style.widthM ?? style.widthPx)));
 });

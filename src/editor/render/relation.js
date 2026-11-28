@@ -1,15 +1,12 @@
+import { osmRef } from '../entities/ref.js';
 import { pointInPolygon } from '../geometry/line-math.js';
-import { relationTypeOf } from '../model/relation-catalog.js';
+import { layerOpacity } from '../model/layer-opacity.js';
+import { RELATION_DEFAULT_STYLES, relationCategoryOf, relationTypeOf } from '../model/relation-catalog.js';
 import { memberId, relationMembers } from '../model/relation-model.js';
 import { esc } from './render.js';
 
-const DEFAULT_COLORS = {
-  multipolygon: '#3b7dd8',
-  boundary: '#8a5a8f',
-  'administrative-boundary': '#8a5a8f',
-  route: '#d9480f',
-  restriction: '#c92a2a',
-};
+const RELATION_GROUP = '关系';
+const clampOpacity = (value) => Math.max(0, Math.min(1, value));
 
 const geometryCache = new WeakMap();
 const cacheFor = (project) => {
@@ -183,13 +180,94 @@ export function relationGeometry(project, relation, { revision = null } = {}) {
   return geometry;
 }
 
-function relationStyle(project, type, relation) {
-  const key = type === 'administrative-boundary' ? 'relation_boundary' : `relation_${type}`;
-  const style = project?.styles?.[key] || {};
-  const own = relation?.style || {};
+/**
+ * Render-layer view of one relation. Layered runtime handles already expose the
+ * same fields on the relation record, so both shapes stay readable.
+ */
+function relationRenderFields(project, relation) {
+  const stored = project?.render?.entities?.[osmRef('relation', relation.id)] || {};
   return {
-    color: own.color || style.color || DEFAULT_COLORS[type] || '#6b7280',
-    widthPx: own.widthPx || style.widthPx || 2,
+    style: { ...(relation?.style || {}), ...(stored.style || {}) },
+    styleRanges: stored.styleRanges ?? relation?.styleRanges ?? [],
+    display: { ...(relation?.display || {}), ...(stored.display || {}) },
+  };
+}
+
+const styleRangesAt = (ranges, zoom) => {
+  const layers = {};
+  for (const range of Array.isArray(ranges) ? ranges : []) {
+    if (!range || !range.style) continue;
+    if (zoom != null) {
+      const min = Number(range.minZoom ?? 0);
+      const max = Number(range.maxZoom ?? 24);
+      if (zoom < min || zoom > max) continue;
+    }
+    Object.assign(layers, range.style);
+  }
+  return layers;
+};
+
+/**
+ * Visibility, lock, opacity and zoom limits for a relation pseudo layer. The
+ * same keys as ordinary layers are honoured, so hiding or locking `关系` also
+ * affects every relation type unless a more specific key is used.
+ */
+export function relationLayerState(project, relation) {
+  const category = relationCategoryOf(relationTypeOf(relation));
+  const layers = project?.extensions?.layers || {};
+  const hidden = new Set(layers.hidden || []);
+  const locked = new Set(layers.locked || []);
+  const display = relationRenderFields(project, relation).display;
+  const config = project?.extensions?.display || {};
+  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : null);
+  const minZoom = number(display.minZoom) ?? number(config.minZoom?.[category]) ?? 0;
+  const maxZoom = number(display.maxZoom) ?? number(config.maxZoom?.[category]) ?? 24;
+  const ownOpacity = number(display.opacity);
+  const opacity = clampOpacity(
+    layerOpacity(project, category) * layerOpacity(project, `group:${RELATION_GROUP}`) *
+      (ownOpacity == null ? 1 : ownOpacity),
+  );
+  return {
+    category,
+    hidden:
+      hidden.has(category) || hidden.has(`group:${RELATION_GROUP}`) ||
+      display.hidden === true || display.visible === false,
+    locked:
+      locked.has(category) || locked.has(`group:${RELATION_GROUP}`) || display.locked === true,
+    opacity,
+    minZoom,
+    maxZoom,
+  };
+}
+
+export function relationVisibleAtZoom(project, relation, zoom = null) {
+  const state = relationLayerState(project, relation);
+  if (state.hidden || state.opacity <= 0) return false;
+  if (zoom == null) return true;
+  const value = Number(zoom);
+  return !Number.isFinite(value) || (value >= state.minZoom && value <= state.maxZoom);
+}
+
+export const relationLocked = (project, relation) => relationLayerState(project, relation).locked;
+export const relationOpacity = (project, relation) => relationLayerState(project, relation).opacity;
+
+function relationStyle(project, type, relation, zoom = null) {
+  const category = relationCategoryOf(type);
+  const render = relationRenderFields(project, relation);
+  const base = {
+    ...(RELATION_DEFAULT_STYLES[category] || {}),
+    ...(project?.styles?.[category] || {}),
+  };
+  const ranges = [
+    ...(project?.extensions?.display?.styleRanges?.[category] || []),
+    ...(render.styleRanges || []),
+  ];
+  const style = { ...base, ...styleRangesAt(ranges, zoom), ...render.style };
+  return {
+    color: style.color || '#6b7280',
+    widthPx: Number(style.widthPx) > 0 ? Number(style.widthPx) : 2,
+    dashLength: Number(style.dashLength) > 0 ? Number(style.dashLength) : 7,
+    dashGap: Number(style.dashGap) > 0 ? Number(style.dashGap) : 4,
     dashed: type === 'boundary' || type === 'administrative-boundary',
   };
 }
@@ -237,15 +315,21 @@ function restrictionMarkup(geometry, common, color, scale, selected) {
 }
 
 /** SVG overlay markup for one relation. Coordinates use project metres. */
-export function relationMarkup(project, relation, { scale = 1, selected = false, revision = null } = {}) {
+export function relationMarkup(
+  project,
+  relation,
+  { scale = 1, selected = false, revision = null, zoom = null } = {},
+) {
+  if (!relationVisibleAtZoom(project, relation, zoom)) return '';
   const geometry = relationGeometry(project, relation, { revision });
   if (!geometry) return '';
-  const style = relationStyle(project, geometry.type, relation);
+  const style = relationStyle(project, geometry.type, relation, zoom);
   const color = selected ? '#e8590c' : style.color;
   const width = ((style.widthPx || 2) / scale) * (selected ? 1.7 : 1);
   const dash = style.dashed && !selected
-    ? ` stroke-dasharray="${7 / scale} ${4 / scale}"`
+    ? ` stroke-dasharray="${style.dashLength / scale} ${style.dashGap / scale}"`
     : '';
+  const opacity = selected ? 1 : relationOpacity(project, relation);
   const common = `fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"${dash}`;
   let body = '';
 
@@ -264,11 +348,14 @@ export function relationMarkup(project, relation, { scale = 1, selected = false,
     body += labelMarkup(project, relation, geometry, scale);
   }
 
-  return `<g data-relation-id="${esc(relation.id)}" pointer-events="none">${body}</g>`;
+  return `<g data-relation-id="${esc(relation.id)}" opacity="${opacity}" pointer-events="none">${body}</g>`;
 }
 
 /** Overlay markup for every relation, with the selected ones emphasized. */
-export function relationLayerMarkup(project, { scale = 1, selectedIds = [], revision = null } = {}) {
+export function relationLayerMarkup(
+  project,
+  { scale = 1, selectedIds = [], revision = null, zoom = null } = {},
+) {
   const relations = project?.relations || [];
   if (!relations.length) return '';
   const selected = new Set(selectedIds);
@@ -277,6 +364,7 @@ export function relationLayerMarkup(project, { scale = 1, selectedIds = [], revi
       scale,
       selected: selected.has(relation.id),
       revision,
+      zoom,
     }))
     .join('');
 }
@@ -329,9 +417,10 @@ function geometryDistance(project, geometry, q) {
  * Nearest relation under a project-space point. Ordinary objects are expected
  * to be resolved by the caller first; this is the fallback hit layer.
  */
-export function hitRelation(project, q, { tolerance = 0, revision = null } = {}) {
+export function hitRelation(project, q, { tolerance = 0, revision = null, zoom = null } = {}) {
   let best = null;
   for (const relation of project?.relations || []) {
+    if (!relationVisibleAtZoom(project, relation, zoom) || relationLocked(project, relation)) continue;
     const geometry = relationGeometry(project, relation, { revision });
     const distance = geometryDistance(project, geometry, q);
     if (!Number.isFinite(distance) || distance > tolerance) continue;

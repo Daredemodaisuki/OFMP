@@ -4,6 +4,7 @@ import { editableStyleRanges, compactRangeAppearance, removeRetiredAppearance } 
 import { GLOBAL_WIDTH_AND_REFERENCE_FIELDS, rangeChoicesFromControls, renderRangeControls, styleOpacityLabel } from './style-range-controls.js';
 import { canvasColor } from '../model/style-theme.js';
 import { category, projectCategories } from '../model/model.js';
+import { RELATION_CATEGORIES } from '../model/relation-catalog.js';
 import { isCustomObjectCategory } from '../model/project-catalog.js';
 import { baseMinimumZoom } from '../state/settings.js';
 import { validateStyleBundle, STYLE_FORMAT, STYLE_VERSION } from '../model/style-io.js';
@@ -98,8 +99,9 @@ export function layerStyleDialog(project, id, apply, options = {}) {
   if (objectMode && !isCustomObjectCategory(objectFeature.category)) return;
   const targetId = objectMode ? objectFeature.category : id;
   const textMode = isTextCategory(targetId);
-  const c = category(targetId, project),
-    style = compactStructureStyles(
+  const c = category(targetId, project) || RELATION_CATEGORIES.find((item) => item.id === targetId);
+  if (!c) return;
+  const style = compactStructureStyles(
       structuredClone(objectMode ? objectFeature.style || {} : project.styles?.[targetId] || {}),
       objectMode ? objectFeature.styleRanges || [] : project.extensions?.display?.styleRanges?.[targetId] || [],
     );

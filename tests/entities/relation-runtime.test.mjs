@@ -4,7 +4,7 @@ import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 
 const { createProject, addFeature, removeFeatures } = await import('../../src/editor/model/model.js');
-const { buildRelationIndex, relationCycles } = await import('../../src/editor/relation/index.js');
+const { buildRelationIndex, relationCycles, relationsInWindow } = await import('../../src/editor/relation/index.js');
 const {
   addMembers,
   changeMemberRole,
@@ -18,6 +18,7 @@ const {
 } = await import('../../src/editor/relation/commands.js');
 const { validateRelation, validateRelations } = await import('../../src/editor/relation/validate.js');
 const { memberKey } = await import('../../src/editor/model/relation-model.js');
+const { copyObjects, pasteObjects } = await import('../../src/editor/geometry/object-edit.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -197,6 +198,53 @@ test('validation reports missing, duplicate, role and structure problems', () =>
   const all = validateRelations(project);
   assert.ok(all.every((item) => typeof item.relationId === 'string'));
   assert.ok(all.some((item) => item.relationId === 'broken' && item.code === 'missing-member'));
+});
+
+test('planet windows include relations whose members are available', () => {
+  const { project, outerA, outerB, inner, street } = fixture();
+  assert.deepEqual(
+    relationsInWindow(project, new Set([outerA.id])).map((relation) => relation.id),
+    ['mp'],
+  );
+  assert.deepEqual(
+    relationsInWindow(project, new Set([outerA.id, outerB.id, inner.id])).map((relation) => relation.id),
+    ['mp'],
+  );
+  assert.deepEqual(
+    relationsInWindow(project, new Set([street.id, street.nodes[0]])).map((relation) => relation.id),
+    ['route', 'master'],
+  );
+
+  const place = addFeature(project, 'custom_text', points([1, 1]), { name: '地名' });
+  const boundary = addFeature(project, 'boundary_local', points([0, 0], [5, 0], [5, 5], [0, 5], [0, 0]));
+  project.relations.push({ id: 'admin', type: 'administrative-boundary', a: place.id, b: boundary.id });
+  assert.deepEqual(
+    relationsInWindow(project, new Set([place.id, boundary.id])).map((relation) => relation.id),
+    ['admin'],
+  );
+  assert.deepEqual(relationsInWindow(project, new Set([place.id])), []);
+});
+
+test('copying and pasting objects remaps relation members and drops OSM metadata', () => {
+  const { project, outerA, outerB, inner, street } = fixture();
+  const clip = copyObjects(project, [outerA.id, outerB.id, inner.id]);
+  assert.equal(clip.relations.length, 1);
+  const inserted = pasteObjects(project, clip, { x: 100, y: 100 });
+  const pasted = project.relations.find((relation) => relation.id !== 'mp' && relation.tags?.type === 'multipolygon');
+  assert.ok(pasted);
+  assert.equal(pasted.oid, undefined);
+  const insertedIds = new Set(inserted.map((feature) => feature.id));
+  assert.equal(pasted.members.every((member) => insertedIds.has(member.ref)), true);
+
+  const routeClip = copyObjects(project, [street.id]);
+  assert.equal(routeClip.relations.length, 2);
+  const routeInserted = pasteObjects(project, routeClip, { x: 0, y: 100 });
+  const route = project.relations.find((relation) => relation.id !== 'route' && relation.tags?.type === 'route');
+  const streetCopy = routeInserted.find((feature) => feature.category === street.category);
+  const stop = route.members.find((member) => member.type === 'node');
+  assert.equal(streetCopy.nodes.includes(stop.ref), true);
+  const master = project.relations.find((relation) => relation.id !== 'master' && relation.tags?.type === 'route_master');
+  assert.deepEqual(master.members, [{ type: 'relation', ref: route.id, role: '' }]);
 });
 
 test('a conflicting tags.type cannot unlock legacy editing while validating as multipolygon', () => {

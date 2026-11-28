@@ -1,4 +1,4 @@
-﻿﻿import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
@@ -9,6 +9,10 @@ const { createProject, addFeature, validateProject, pointFeatureAtNode } = await
 );
 const { serializeProject, toLayeredProject, fromLayeredProject, isLayeredProject } = await import(
   '../../src/editor/model/layered-schema.js'
+);
+const { nativeEntities } = await import('../../src/editor/entities/native.js');
+const { createRoadAssembly, detachRoadAssembly } = await import(
+  '../../src/editor/domain/assemblies.js'
 );
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
@@ -389,4 +393,63 @@ test('pointFeatureAtNode finds the single point feature occupying a node', () =>
 
   const label = addFeature(project, 'label_city', points([20, 20]), { name: '名称' });
   assert.equal(pointFeatureAtNode(project, label.nodes[0]), null, 'text anchors are not point features');
+});
+
+test('bridge and tunnel spans persist on a line Assembly and round-trip', () => {
+  const project = createProject();
+  const line = addFeature(project, 'street', points([0, 0], [50, 0], [100, 0]));
+  line.spans = [{ id: 'span-1', kind: 'bridge', level: 2, from: line.nodes[0], to: line.nodes.at(-1) }];
+
+  const data = JSON.parse(serializeProject(project));
+  assert.ok(data.entities.osm.ways[line.id], 'the core way stays an OSM entity');
+  const assembly = data.entities.ofmp.assemblies[line.id];
+  assert.equal(assembly.kind, 'line');
+  assert.deepEqual(assembly.parameters.spans, line.spans);
+  assert.deepEqual(data.domain.osmMeta[`osm:way:${line.id}`].spans, []);
+
+  const restored = fromLayeredProject(data).features.find((feature) => feature.id === line.id);
+  assert.deepEqual(restored.spans, line.spans);
+});
+
+test('platform, turnout, building-group and scatter features expose assemblies', () => {
+  const project = createProject();
+  const platform = addFeature(project, 'street', points([0, 0], [20, 0]), {
+    extensions: { railwayPlatform: { version: 2, tracks: [], center: [] } },
+  });
+  const turnout = addFeature(project, 'street', points([0, 10], [20, 10]), {
+    extensions: { railwayTurnout: { radius: 200, contacts: [] } },
+  });
+  const building = addFeature(project, 'building', points([0, 20], [10, 20], [10, 30], [0, 30]), {
+    extensions: { buildingGenerator: { sourceStyle: 'china', seed: 7 } },
+  });
+  const scatter = addFeature(project, 'street', points([30, 0], [40, 0]), {
+    extensions: { scatter: { seed: 11, profileVersion: 3 } },
+  });
+
+  const assemblies = nativeEntities(project).assemblies;
+  assert.equal(assemblies[platform.id].kind, 'platform');
+  assert.equal(assemblies[turnout.id].kind, 'turnout');
+  assert.equal(assemblies[building.id].kind, 'buildingGroup');
+  assert.equal(assemblies[scatter.id].kind, 'scatter');
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.ofmp.assemblies[platform.id].kind, 'platform');
+  assert.equal(data.entities.osm.ways[platform.id].id, platform.id);
+  const restored = fromLayeredProject(data);
+  assert.equal(restored.features.filter((feature) => feature.id === platform.id).length, 1);
+});
+
+test('a selected way can become a road Assembly and detach back to an ordinary way', () => {
+  const project = createProject();
+  const road = addFeature(project, 'primary', points([0, 0], [100, 0]));
+  createRoadAssembly(project, road.id);
+  assert.equal(road.extensions.smartRoad.enabled, true);
+  assert.equal(nativeEntities(project).assemblies[road.id].kind, 'roadAssembly');
+
+  assert.equal(detachRoadAssembly(project, road.id), true);
+  assert.equal(road.extensions.smartRoad, undefined);
+  assert.equal(nativeEntities(project).assemblies[road.id], undefined);
+
+  const unsupported = addFeature(project, 'boundary_local', points([0, 20], [10, 20]));
+  assert.throws(() => createRoadAssembly(project, unsupported.id), /不支持智能道路/);
 });

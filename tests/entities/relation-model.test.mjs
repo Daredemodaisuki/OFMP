@@ -16,6 +16,13 @@ const {
 } = await import('../../src/editor/model/relation-model.js');
 const { relationTypeOf } = await import('../../src/editor/model/relation-catalog.js');
 const { layeredProject } = await import('../../src/editor/entities/index.js');
+const {
+  orderMembersByConnectivity,
+  relationConnectivity,
+  restrictionSlots,
+  setRestrictionSlots,
+} = await import('../../src/editor/relation/tools.js');
+const { validateRelation } = await import('../../src/editor/relation/validate.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -184,4 +191,128 @@ test('opening a flat v5 project yields runtime relations with the member mirror'
   ]);
   assert.equal(relation.a, place.id);
   assert.equal(relation.b, boundary.id);
+});
+
+function connectivityFixture() {
+  const project = createProject();
+  for (const [id, x, y] of [['a', 0, 0], ['b', 10, 0], ['c', 20, 0], ['d', 30, 0]]) 
+    project.nodes[id] = { x, y };
+  const w1 = addFeature(project, 'street', [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }]);
+  const w2 = addFeature(project, 'street', [{ id: 'c', x: 20, y: 0 }, { id: 'd', x: 30, y: 0 }]);
+  const w3 = addFeature(project, 'street', [{ id: 'b', x: 10, y: 0 }, { id: 'c', x: 20, y: 0 }]);
+  return { project, w1, w2, w3 };
+}
+
+test('way members can be reordered by shared endpoints without moving node members', () => {
+  const { project, w1, w2, w3 } = connectivityFixture();
+  project.relations.push({
+    id: 'route-sort',
+    tags: { type: 'route', route: 'bus' },
+    members: [
+      { type: 'way', ref: w1.id, role: '' },
+      { type: 'node', ref: 'b', role: 'stop' },
+      { type: 'way', ref: w2.id, role: '' },
+      { type: 'way', ref: w3.id, role: '' },
+    ],
+  });
+  const relation = project.relations[0];
+  const report = relationConnectivity(project, relation, { grouped: false });
+  assert.equal(report.chains, 1);
+  assert.equal(report.openChains, 1);
+
+  orderMembersByConnectivity(project, relation.id);
+  assert.deepEqual(relation.members.map((member) => member.ref), [w1.id, 'b', w3.id, w2.id]);
+});
+
+test('multipolygon rings are ordered per role and open rings are reported', () => {
+  const project = createProject();
+  for (const [id, x, y] of [['a', 0, 0], ['b', 10, 0], ['c', 10, 10], ['d', 0, 10]])
+    project.nodes[id] = { x, y };
+  const first = addFeature(project, 'building', [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }, { id: 'c', x: 10, y: 10 }]);
+  const second = addFeature(project, 'building', [{ id: 'c', x: 10, y: 10 }, { id: 'd', x: 0, y: 10 }, { id: 'a', x: 0, y: 0 }]);
+  project.relations.push({
+    id: 'ring',
+    tags: { type: 'multipolygon' },
+    members: [
+      { type: 'way', ref: second.id, role: 'outer' },
+      { type: 'way', ref: first.id, role: 'outer' },
+    ],
+  });
+  const relation = project.relations[0];
+  assert.equal(relationConnectivity(project, relation).openChains, 0);
+  orderMembersByConnectivity(project, relation.id);
+  // Either endpoint may start a closed ring; the order is complete once every
+  // consecutive pair shares a node.
+  const ends = relation.members.map((member) =>
+    member.ref === first.id ? ['a', 'c'] : ['c', 'a']);
+  assert.equal(ends[0].some((node) => ends[1].includes(node)), true);
+
+  relation.members.pop();
+  assert.equal(
+    validateRelation(project, relation).some((issue) => issue.code === 'multipolygon-open-ring'),
+    true,
+  );
+});
+
+test('restriction slots expose and replace from/via/to members', () => {
+  const { project, w1, w2 } = connectivityFixture();
+  project.relations.push({
+    id: 'turn',
+    tags: { type: 'restriction', restriction: 'no_left_turn' },
+    members: [
+      { type: 'way', ref: w1.id, role: 'from' },
+      { type: 'node', ref: 'b', role: 'via' },
+      { type: 'way', ref: w2.id, role: 'to' },
+    ],
+  });
+  const relation = project.relations[0];
+  assert.deepEqual(restrictionSlots(relation), {
+    from: { type: 'way', ref: w1.id, role: 'from' },
+    via: { type: 'node', ref: 'b', role: 'via' },
+    to: { type: 'way', ref: w2.id, role: 'to' },
+  });
+
+  setRestrictionSlots(project, relation.id, [
+    { type: 'way', ref: w2.id },
+    { type: 'node', ref: 'c' },
+    { type: 'way', ref: w1.id },
+  ]);
+  assert.deepEqual(relation.members.map((member) => member.role), ['from', 'via', 'to']);
+  assert.equal(relation.members[1].ref, 'c');
+  assert.throws(() => setRestrictionSlots(project, relation.id, [
+    { type: 'node', ref: 'b' },
+    { type: 'node', ref: 'c' },
+    { type: 'way', ref: w1.id },
+  ]), /from 必须是/);
+
+  project.relations.push({
+    id: 'bad-turn',
+    tags: { type: 'restriction' },
+    members: [{ type: 'way', ref: w1.id, role: 'from' }],
+  });
+  const codes = validateRelation(project, project.relations[1]).map((issue) => issue.code);
+  assert.equal(codes.includes('restriction-missing-slot'), true);
+});
+
+test('route connectivity warnings disappear once segments are ordered', () => {
+  const { project, w1, w2, w3 } = connectivityFixture();
+  project.relations.push({
+    id: 'route-warn',
+    tags: { type: 'route' },
+    members: [
+      { type: 'way', ref: w1.id, role: '' },
+      { type: 'way', ref: w2.id, role: '' },
+      { type: 'way', ref: w3.id, role: '' },
+    ],
+  });
+  const relation = project.relations[0];
+  assert.equal(
+    validateRelation(project, relation).some((issue) => issue.code === 'route-broken-chain'),
+    true,
+  );
+  orderMembersByConnectivity(project, relation.id);
+  assert.equal(
+    validateRelation(project, relation).some((issue) => issue.code === 'route-broken-chain'),
+    false,
+  );
 });

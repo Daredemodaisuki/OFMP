@@ -3,6 +3,7 @@ import {
   memberId,
   memberKey,
   normalizeMember,
+  relationMembers,
 } from '../model/relation-model.js';
 
 const uid = () => crypto.randomUUID();
@@ -128,5 +129,97 @@ export function setRelationTags(project, relationId, tags) {
   if (isLegacyAdminRelation(relation)) throw legacyError();
   relation.tags = { ...(tags || {}) };
   return relation.tags;
+}
+
+/**
+ * Relations that travel with a copied selection.
+ *
+ * A relation is copied only when every member is inside the selection, so a
+ * paste can never create a member pointing at an object the user did not copy.
+ * Nested relations are resolved in passes until no more parents qualify.
+ */
+export function relationsForCopy(project, selectedIds) {
+  const ids = new Set(selectedIds || []);
+  const nodeIds = new Set();
+  for (const feature of project?.features || []) {
+    if (!ids.has(feature.id) || !Array.isArray(feature.nodes)) continue;
+    for (const id of feature.nodes) nodeIds.add(id);
+    for (const ring of feature.holes || []) for (const id of ring) nodeIds.add(id);
+  }
+  const relations = project?.relations || [];
+  const included = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const relation of relations) {
+      if (!relation?.id || included.has(relation.id)) continue;
+      const endpoints = [relation.a, relation.b].filter((id) => id !== undefined);
+      let inside = false;
+      if (endpoints.length)
+        inside = endpoints.every((id) => ids.has(id));
+      else {
+        const members = relationMembers(project, relation);
+        inside = members.length > 0 && members.every((member) => {
+          if (member.type === 'relation') return included.has(memberId(member));
+          const id = memberId(member);
+          return member.type === 'node' ? nodeIds.has(id) : ids.has(id);
+        });
+      }
+      if (inside) {
+        included.add(relation.id);
+        changed = true;
+      }
+    }
+  }
+  return relations
+    .filter((relation) => included.has(relation.id))
+    .map((relation) => structuredClone(relation));
+}
+
+/**
+ * Paste relation copies, remapping feature, node and nested-relation members.
+ * Fresh internal ids are used and OSM metadata is dropped so a paste can never
+ * upload the original server object twice.
+ */
+export function pasteRelations(
+  project,
+  relations,
+  { featureIds = new Map(), nodeIds = new Map(), offset = null } = {},
+) {
+  if (!Array.isArray(relations) || !relations.length) return [];
+  const relationIdSet = new Set(relations.map((relation) => relation.id));
+  const insertable = relations.filter((relation) => {
+    const endpoints = [relation.a, relation.b].filter((id) => id !== undefined);
+    if (endpoints.length) return endpoints.every((id) => featureIds.has(id));
+    return (relation.members || []).every((member) =>
+      member.type === 'relation'
+        ? relationIdSet.has(memberId(member))
+        : (member.type === 'node' ? nodeIds : featureIds).has(memberId(member)));
+  });
+  const relationIds = new Map(insertable.map((relation) => [relation.id, uid()]));
+  const remapMember = (member) => {
+    const normalized = normalizeMember(member);
+    if (!normalized) return null;
+    if (normalized.type === 'relation') {
+      const next = relationIds.get(memberId(normalized));
+      return next ? { ...normalized, ref: next } : null;
+    }
+    const next = (normalized.type === 'node' ? nodeIds : featureIds).get(normalized.ref);
+    return next ? { ...normalized, ref: next } : null;
+  };
+  const inserted = [];
+  for (const relation of insertable) {
+    const next = { ...structuredClone(relation), id: relationIds.get(relation.id) };
+    delete next.oid;
+    delete next.osm;
+    if (Array.isArray(relation.members)) next.members = relation.members.map(remapMember).filter(Boolean);
+    if (relation.a !== undefined) next.a = featureIds.get(relation.a);
+    if (relation.b !== undefined) next.b = featureIds.get(relation.b);
+    if (next.anchor && offset)
+      next.anchor = { x: next.anchor.x + offset.x, y: next.anchor.y + offset.y };
+    project.relations.push(next);
+    inserted.push(next);
+  }
+  return inserted;
 }
 

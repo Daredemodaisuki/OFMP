@@ -1,24 +1,105 @@
 import { isTextFeature } from '../model/catalog.js';
 import { osmRef, parseRef } from './ref.js';
 
-const assemblyRecord = (feature, features) => ({
+/**
+ * Native assembly kind for a flat feature. A feature has at most one assembly
+ * record; OSM-backed platforms/buildings/turnouts stay in `entities.osm` while
+ * this record carries the domain parameters that control them.
+ */
+export function nativeAssemblyKind(feature) {
+  if (!feature) return null;
+  if (feature.extensions?.smartRoad?.enabled) return 'roadAssembly';
+  if (feature.extensions?.railwayPlatform) return 'platform';
+  if (feature.extensions?.railwayTurnout) return 'turnout';
+  if (feature.extensions?.buildingGenerator) return 'buildingGroup';
+  if (feature.extensions?.scatter) return 'scatter';
+  if (feature.spans?.length || ['bridge', 'tunnel', 'elevated'].includes(feature.structure)) return 'line';
+  return null;
+}
+
+const selfRef = (feature) =>
+  feature.geometry === 'point' ? osmRef('node', feature.nodes?.[0]) : osmRef('way', feature.id);
+
+const selfMember = (feature, role = 'core') => ({
+  role,
+  ref: selfRef(feature),
+  refKind: feature.geometry === 'point' ? 'node' : 'way',
   id: feature.id,
-  kind: 'roadAssembly',
-  axis: { nodes: [...(feature.nodes || [])] },
-  members: features
-    .filter((part) => part.extensions?.smartPart?.parent === feature.id)
-    .map((part) => ({
-      role: part.extensions.smartPart.role || 'member',
-      ref: part.geometry === 'point'
-        ? osmRef('node', part.nodes[0])
-        : osmRef('way', part.id),
-      refKind: part.geometry === 'point' ? 'node' : 'way',
-      id: part.id,
-    })),
-  parameters: structuredClone(feature.extensions.smartRoad),
+});
+
+const wayMember = (id, role) => ({ role, ref: osmRef('way', id), refKind: 'way', id });
+
+function assemblyMembers(feature, kind, features) {
+  const members = [];
+  if (kind === 'roadAssembly') {
+    for (const part of features) {
+      if (part.extensions?.smartPart?.parent !== feature.id) continue;
+      members.push({
+        role: part.extensions.smartPart.role || 'member',
+        ref: selfRef(part),
+        refKind: part.geometry === 'point' ? 'node' : 'way',
+        id: part.id,
+      });
+    }
+  } else if (kind === 'platform') {
+    const data = feature.extensions?.railwayPlatform || {};
+    for (const id of data.tracks || []) members.push(wayMember(id, 'track'));
+    for (const id of data.affected || []) members.push(wayMember(id, 'affected'));
+  } else if (kind === 'turnout') {
+    members.push(selfMember(feature));
+    for (const contact of feature.extensions?.railwayTurnout?.contacts || [])
+      if (contact?.rail) members.push(wayMember(contact.rail, 'rail'));
+  } else {
+    members.push(selfMember(feature));
+  }
+  const seen = new Set();
+  return members.filter((member) => {
+    const key = `${member.refKind}:${member.id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const assemblyParameters = (feature, kind) => {
+  if (kind === 'roadAssembly') return structuredClone(feature.extensions?.smartRoad) || {};
+  if (kind === 'line')
+    return {
+      structure: feature.structure || 'ground',
+      level: Number.isFinite(Number(feature.level)) ? Number(feature.level) : 0,
+      spans: structuredClone(feature.spans || []),
+    };
+  if (kind === 'platform') return structuredClone(feature.extensions?.railwayPlatform) || {};
+  if (kind === 'turnout') return structuredClone(feature.extensions?.railwayTurnout) || {};
+  if (kind === 'buildingGroup') return structuredClone(feature.extensions?.buildingGenerator) || {};
+  if (kind === 'scatter') return structuredClone(feature.extensions?.scatter) || {};
+  return {};
+};
+
+const assemblyRecord = (feature, features, kind = nativeAssemblyKind(feature)) => ({
+  id: feature.id,
+  kind,
+  axis:
+    kind === 'platform'
+      ? null
+      : { nodes: [...(feature.nodes || [])] },
+  members: assemblyMembers(feature, kind, features),
+  parameters: assemblyParameters(feature, kind),
   generator: feature.extensions?.smartFill ? structuredClone(feature.extensions.smartFill) : null,
   exportPolicy: 'flatten',
 });
+
+/** All assembly records for a flat project, keyed by feature id. */
+export function nativeAssemblyRecords(project) {
+  const features = project?.features || [];
+  const records = {};
+  for (const feature of features) {
+    if (isTextFeature(feature)) continue;
+    const kind = nativeAssemblyKind(feature);
+    if (kind) records[feature.id] = assemblyRecord(feature, features, kind);
+  }
+  return records;
+}
 
 const textRecord = (feature) => ({
   id: feature.id,
@@ -47,14 +128,12 @@ const guideRecord = (guide, scope, index) => {
  * node, so it belongs to entities.osm.nodes with a 1:1 relationship.
  */
 export function nativeEntities(project) {
-  const assemblies = {};
+  const assemblies = nativeAssemblyRecords(project);
   const texts = {};
   const guides = {};
 
   const features = project?.features || [];
   for (const feature of features) {
-    if (feature.extensions?.smartRoad?.enabled)
-      assemblies[feature.id] = assemblyRecord(feature, features);
     if (isTextFeature(feature)) texts[feature.id] = textRecord(feature);
   }
 
@@ -81,9 +160,7 @@ export function nativeEntity(project, ref) {
 
   if (kind === 'assembly') {
     const features = project?.features || [];
-    const feature = features.find(
-      (item) => item.id === id && item.extensions?.smartRoad?.enabled,
-    );
+    const feature = features.find((item) => item.id === id && nativeAssemblyKind(item));
     return feature ? assemblyRecord(feature, features) : null;
   }
 

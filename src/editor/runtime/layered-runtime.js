@@ -103,8 +103,11 @@ export function refOfFeatureId(project, id) {
  */
 export function listRefs(project) {
   const refById = new Map();
-  for (const id of Object.keys(project.entities.osm.ways)) refById.set(id, osmRef('way', id));
+  // An OSM-backed assembly (line spans, platform, turnout, building/scatter)
+  // shares its id with the way it controls. The way remains the editor-visible
+  // feature; the assembly is its domain mirror, so it must not replace the way.
   for (const id of Object.keys(project.entities.ofmp.assemblies)) refById.set(id, ofmpRef('assembly', id));
+  for (const id of Object.keys(project.entities.osm.ways)) refById.set(id, osmRef('way', id));
   for (const id of Object.keys(project.entities.ofmp.texts)) refById.set(id, ofmpRef('text', id));
   for (const [key, meta] of Object.entries(project.domain.osmMeta || {})) {
     const parsed = parseRef(key);

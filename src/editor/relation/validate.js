@@ -2,6 +2,7 @@ import { createEntityIndex } from '../entities/index.js';
 import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
 import { memberId, memberKey, relationMembers } from '../model/relation-model.js';
 import { buildRelationIndex, relationCycles } from './index.js';
+import { relationConnectivity } from './tools.js';
 
 const issue = (severity, code, message, extra = {}) => ({ severity, code, message, ...extra });
 
@@ -41,6 +42,37 @@ export function validateRelation(project, relation, { index, entityIndex, cycles
 
   if (type === 'multipolygon' && !members.some((member) => !member.role || member.role === 'outer'))
     issues.push(issue('warning', 'no-outer', '多面关系缺少 outer 成员'));
+  if (type === 'multipolygon') {
+    const report = relationConnectivity(project, relation);
+    if (report.wayCount && report.openChains)
+      issues.push(issue('warning', 'multipolygon-open-ring', '多面关系的 way 未能闭合成环', {
+        openChains: report.openChains,
+      }));
+  }
+
+  if (type === 'restriction') {
+    const slots = { from: null, via: null, to: null };
+    for (const member of members) if (member.role in slots && !slots[member.role]) slots[member.role] = member;
+    for (const role of ['from', 'via', 'to'])
+      if (!slots[role])
+        issues.push(issue('warning', 'restriction-missing-slot', `转向限制缺少 ${role} 成员`));
+    if (slots.via && slots.via.type !== 'node')
+      issues.push(issue('warning', 'restriction-wrong-type', 'via 必须是节点'));
+    for (const role of ['from', 'to'])
+      if (slots[role] && slots[role].type !== 'way')
+        issues.push(issue('warning', 'restriction-wrong-type', `${role} 必须是线`));
+  }
+
+  if (type === 'route' && !members.some((member) => member.type === 'way'))
+    issues.push(issue('warning', 'route-no-way', '线路关系没有 way 成员'));
+  if (type === 'route') {
+    const report = relationConnectivity(project, relation, { grouped: false });
+    if (report.chains > 1 || report.orderBreaks)
+      issues.push(issue('warning', 'route-broken-chain', '线路的 way 未按连接顺序排列', {
+        chains: report.chains,
+        orderBreaks: report.orderBreaks,
+      }));
+  }
 
   const relationIndex = index || buildRelationIndex(project);
   const foundCycles = cycles || relationCycles(project, relationIndex);

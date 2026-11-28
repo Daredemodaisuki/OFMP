@@ -31,7 +31,8 @@ const hidden = (target, key, value) =>
 
 // Bindings start with only a style slot so "no authored appearance" stays
 // distinguishable from "empty appearance" on freshly created features.
-const ensureRender = (project, ref) => (project.render.entities[ref] ??= { style: {} });
+const ensureRender = (project, ref) =>
+  (((((project.render ??= {}).entities) ??= {})[ref]) ??= { style: {} });
 
 function bindRender(feature, render) {
   define(feature, 'style', () => (render.style ??= {}), (value) => { render.style = value || {}; });

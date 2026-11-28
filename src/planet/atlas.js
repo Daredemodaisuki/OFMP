@@ -19,6 +19,7 @@ import { geometryVisibleAtZoom } from '../editor/render/tiles.js';
 import { withStyleResolutionCache } from '../editor/model/style-resolver.js';
 import { osmZoom } from '../editor/state/settings.js';
 import { smartMemberParts } from '../smart-roads/model/smart-member.js';
+import { relationsInWindow } from '../editor/relation/index.js';
 import { windowScatterCoverage, writeScatterCoverage } from './scatter-coverage.js';
 
 // Planet data is geographic and independent of the SVG editor's metre-sized
@@ -897,7 +898,7 @@ export function planetWindow(
   if ((local && detached || includeReferences) && project.extensions.platformLayout)
     transferPlatformLayout(project, window, new Map([...available].map(id => [id, id])), new Map(),
       { x: local ? -box.x * scale : 0, y: local ? -box.y * scale : 0, scale });
-  window.relations=(project.relations||[]).filter(r=>r.type===ADMIN_RELATION && available.has(r.a)&&available.has(r.b)).map(r=>detached?structuredClone(r):r);
+  window.relations=relationsInWindow(project, available, { detached });
   if (local || detached || includeReferences) window.extensions.lineOverlaps = (project.extensions.lineOverlaps || [])
     .filter(r => available.has(r.above) && available.has(r.below)).map(r => ({ ...r }));
   if(local)window.extensions.administrativeOrigin={featureIds:[...available],relationIds:window.relations.map(r=>r.id)};
@@ -1008,11 +1009,11 @@ export function planetVectorData(project, box, { projection, layoutScale, labels
       for (const end of Object.values(ext?.smartEndTargets || {}))
         if (end.targetId) parents.add(end.targetId);
     }
-    const relations = project.relations || [];
-    const places = new Set(relations.filter(r => r.type === ADMIN_RELATION &&
-      (candidates.has(r.a) || candidates.has(r.b))).map(r => r.a));
-    const related = relations.filter(r => r.type === ADMIN_RELATION && places.has(r.a));
-    for (const { a, b } of related) { parents.add(a); parents.add(b); }
+    const related = relationsInWindow(project, candidates);
+    for (const { a, b } of related) {
+      if (a !== undefined) parents.add(a);
+      if (b !== undefined) parents.add(b);
+    }
     for (const id of parents) if (atlas.features[id]) candidates.add(id);
     const nodes = {}, features = {}, nodeUse = {}, nativeNodes = {};
     const includeNode = node => {
