@@ -1,8 +1,9 @@
 import { BASE_CATEGORIES, LABEL_TYPES, isTextFeature } from './catalog.js';
 import { projectCategory } from './project-catalog.js';
 import { ensureAdministrativeTextStyle } from './administrative-style.js';
+import { ADMIN_RELATION } from './relation-catalog.js';
 
-export const ADMIN_RELATION = 'administrative-boundary';
+export { ADMIN_RELATION };
 export const ADMIN_LEVELS = Object.freeze(
   Array.from({ length: 10 }, (_, i) => [
     String(i + 1),

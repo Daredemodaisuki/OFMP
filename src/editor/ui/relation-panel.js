@@ -1,0 +1,490 @@
+import { esc } from '../render/render.js';
+import { showFloatingDialog } from './floating-dialog.js';
+import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
+import {
+  featureAsMember,
+  isLegacyAdminRelation,
+  memberId,
+  memberKey,
+  relationMembers,
+} from '../model/relation-model.js';
+import {
+  addMembers,
+  changeMemberRole,
+  createRelation,
+  deleteRelation,
+  removeMembers,
+  reorderMembers,
+  reverseMembers,
+  setRelationTags,
+} from '../relation/commands.js';
+import { createEntityIndex } from '../entities/index.js';
+import { buildRelationIndex, relationCycles } from '../relation/index.js';
+import { validateRelation } from '../relation/validate.js';
+
+const TYPE_LABELS = {
+  multipolygon: '多面',
+  boundary: '边界',
+  route: '线路',
+  route_master: '线路总表',
+  restriction: '转向限制',
+  public_transport: '站点组',
+  associatedStreet: '地址关联',
+  'administrative-boundary': '行政边界',
+};
+const CREATE_TYPES = [
+  'multipolygon', 'boundary', 'route', 'restriction', 'public_transport', 'associatedStreet',
+];
+const TYPE_COLORS = {
+  multipolygon: '#3b7dd8',
+  boundary: '#8a5a8f',
+  'administrative-boundary': '#8a5a8f',
+  route: '#d9480f',
+  restriction: '#c92a2a',
+};
+
+const typeLabel = (type) => TYPE_LABELS[type] || type || '关系';
+const shortId = (id) => String(id || '').slice(0, 8);
+const featureOf = (project, id) => (project?.features || []).find((feature) => feature.id === id) || null;
+
+function memberLabel(project, member) {
+  const id = memberId(member);
+  if (member.type === 'node') {
+    const feature = (project?.features || []).find(
+      (item) => item.geometry === 'point' && item.nodes?.[0] === id,
+    );
+    return feature?.name || feature?.tags?.name || `节点 ${shortId(id)}`;
+  }
+  if (member.type === 'way') {
+    const feature = featureOf(project, id);
+    return feature?.name || feature?.tags?.name || `线 ${shortId(id)}`;
+  }
+  if (member.type === 'relation') {
+    const relation = (project?.relations || []).find((item) => item.id === id);
+    return relation?.name || (relation && typeLabel(relationTypeOf(relation))) || `关系 ${shortId(id)}`;
+  }
+  return shortId(id);
+}
+
+function memberFeatureIds(project, members) {
+  const ids = [];
+  for (const member of members) {
+    const id = memberId(member);
+    if (member.type === 'node') {
+      const feature = (project?.features || []).find(
+        (item) => item.geometry === 'point' && item.nodes?.[0] === id,
+      );
+      if (feature) ids.push(feature.id);
+    } else if (member.type === 'way') {
+      if (featureOf(project, id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function roleOptions(type, current) {
+  const roles = RELATION_ROLES[type] ? [...RELATION_ROLES[type]] : [''];
+  if (!roles.includes(current || '')) roles.push(current || '');
+  return roles
+    .map((role) => `<option value="${esc(role)}" ${role === (current || '') ? 'selected' : ''}>${esc(role || '（无）')}</option>`)
+    .join('');
+}
+
+function issueMarkup(issues) {
+  if (!issues.length) return '<p class="relation-ok">没有发现问题</p>';
+  return `<ul class="relation-issues">${issues.map((issue) =>
+    `<li class="${issue.severity}">${esc(issue.message)}</li>`).join('')}</ul>`;
+}
+
+function tagsMarkup(relation, legacy) {
+  const tags = relation.tags || {};
+  const rows = Object.entries(tags).map(([key, value]) => `
+    <div class="relation-tag-row">
+      <input data-tag-key value="${esc(key)}" ${legacy ? 'disabled' : ''}>
+      <span>=</span>
+      <input data-tag-value value="${esc(String(value))}" ${legacy ? 'disabled' : ''}>
+      ${legacy ? '' : '<button type="button" data-tag-remove title="删除标签">×</button>'}
+    </div>`).join('');
+  return `<div class="relation-section"><h3>标签</h3><div class="relation-tags">${rows}</div>
+    ${legacy ? '' : '<button type="button" data-tag-add>添加标签</button>'}</div>`;
+}
+
+function membersMarkup(project, relation, members, legacy, type) {
+  const rows = members.map((member, index) => {
+    const missing = member.type === 'relation'
+      ? !(project?.relations || []).some((item) => item.id === memberId(member))
+      : member.type === 'way'
+        ? !featureOf(project, memberId(member))
+        : !project?.nodes?.[memberId(member)];
+    return `<tr class="${missing ? 'missing' : ''}">
+      <td>${index + 1}</td>
+      <td>${esc(member.type)}</td>
+      <td>${esc(memberLabel(project, member))}</td>
+      <td>${legacy
+        ? esc(member.role || '')
+        : `<select data-member-role="${index}">${roleOptions(type, member.role)}</select>`}</td>
+      <td class="relation-member-actions">${legacy ? '' : `
+        <button type="button" data-member-up="${index}" title="上移">↑</button>
+        <button type="button" data-member-down="${index}" title="下移">↓</button>
+        <button type="button" data-member-remove="${index}" title="移除">×</button>`}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="relation-section"><h3>成员（${members.length}）</h3>
+    <div class="relation-member-toolbar">
+      ${legacy ? '' : '<button type="button" data-add-selection>添加选择</button>'}
+      <button type="button" data-select-members>选择全部成员</button>
+      <button type="button" data-zoom-relation>缩放到关系</button>
+      ${legacy ? '' : '<button type="button" data-reverse-members>反转顺序</button>'}
+    </div>
+    <table class="relation-members"><thead><tr>
+      <th>#</th><th>类型</th><th>对象</th><th>角色</th><th></th>
+    </tr></thead><tbody>${rows || '<tr><td colspan="5">暂无成员</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+function parentsMarkup(project, relation) {
+  const parents = [...buildRelationIndex(project).parentsOf(relation.id)];
+  if (!parents.length) return '';
+  return `<div class="relation-section"><h3>父关系</h3>
+    <div class="relation-parents">${parents.map((id) => {
+      const parent = (project?.relations || []).find((item) => item.id === id);
+      return `<button type="button" data-parent-relation="${esc(id)}">${esc(
+        parent?.name || typeLabel(parent && relationTypeOf(parent)),
+      )}</button>`;
+    }).join('')}</div></div>`;
+}
+
+function editorMarkup(project, relation) {
+  if (!relation) return '<p class="relation-empty">还没有关系。选择对象后点击“新建”。</p>';
+  const type = relationTypeOf(relation);
+  const legacy = isLegacyAdminRelation(relation);
+  const members = relationMembers(project, relation);
+  const issues = validateRelation(project, relation);
+  return `<div class="relation-editor-head">
+      <span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>
+      <label>名称<input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名"></label>
+      <button type="button" data-delete-relation>删除关系</button>
+    </div>
+    ${legacy ? '<p class="relation-note">旧行政关系由行政工具维护，成员由地名和边界派生，不能直接编辑。</p>' : ''}
+    ${tagsMarkup(relation, legacy)}
+    ${membersMarkup(project, relation, members, legacy, type)}
+    <div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>
+    ${parentsMarkup(project, relation)}`;
+}
+
+function listMarkup(project, relations, currentId, query) {
+  const match = (relation) => {
+    if (!query) return true;
+    const type = relationTypeOf(relation);
+    const text = [
+      relation.name, type, typeLabel(type), relation.tags?.name, relation.tags?.ref,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return text.includes(query.toLowerCase());
+  };
+  let index = null, entityIndex = null, cycles = null;
+  const rows = relations.filter(match).map((relation) => {
+    const type = relationTypeOf(relation);
+    const members = relationMembers(project, relation);
+    let issues = [];
+    try {
+      index ??= buildRelationIndex(project);
+      entityIndex ??= createEntityIndex(project);
+      cycles ??= relationCycles(project, index);
+      issues = validateRelation(project, relation, { index, entityIndex, cycles });
+    } catch {
+      issues = [];
+    }
+    const errors = issues.filter((issue) => issue.severity === 'error').length;
+    return `<button type="button" class="relation-row ${relation.id === currentId ? 'active' : ''}" data-relation-row="${esc(relation.id)}">
+      <span class="relation-type-dot" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}"></span>
+      <strong>${esc(relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type))}</strong>
+      <span class="relation-row-meta">${members.length} 成员${errors ? ` · ${errors} 错误` : ''}</span>
+    </button>`;
+  }).join('');
+  return rows || '<p class="relation-empty">没有匹配的关系</p>';
+}
+
+const STYLE_ID = 'relation-ui-style';
+function installStyles() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+    .relation-dialog { width: min(980px, 94vw); }
+    .relation-body { display: flex; gap: 12px; min-height: 420px; max-height: 70vh; padding: 10px 14px 14px; }
+    .relation-sidebar { width: 280px; display: flex; flex-direction: column; gap: 8px; border-right: 1px solid rgba(0,0,0,.12); padding-right: 10px; }
+    .relation-toolbar { display: flex; gap: 6px; }
+    .relation-toolbar select { flex: 1; min-width: 0; }
+    .relation-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+    .relation-row { display: grid; grid-template-columns: 12px 1fr; grid-template-rows: auto auto; gap: 2px 8px; text-align: left; padding: 7px 8px; border: 1px solid transparent; border-radius: 6px; background: rgba(0,0,0,.03); }
+    .relation-row.active { border-color: #e8590c; background: rgba(232,89,12,.08); }
+    .relation-type-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--relation-color); align-self: center; }
+    .relation-row strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .relation-row-meta { grid-column: 2; font-size: 12px; opacity: .7; }
+    .relation-editor { flex: 1; min-width: 0; overflow: auto; padding-right: 4px; }
+    .relation-editor-head { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .relation-editor-head label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; flex: 1; min-width: 160px; }
+    .relation-type-badge { display: inline-block; padding: 5px 9px; border-radius: 999px; color: #fff; background: var(--relation-color); font-size: 12px; }
+    .relation-note { padding: 8px 10px; border-radius: 6px; background: rgba(232,89,12,.1); }
+    .relation-section { margin-top: 12px; }
+    .relation-section h3 { font-size: 13px; margin: 0 0 6px; }
+    .relation-tag-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .relation-tag-row input { flex: 1; min-width: 60px; }
+    .relation-members { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .relation-members th, .relation-members td { padding: 4px 6px; border-bottom: 1px solid rgba(0,0,0,.08); text-align: left; }
+    .relation-members tr.missing td { background: rgba(201,42,42,.08); }
+    .relation-member-actions { white-space: nowrap; }
+    .relation-member-toolbar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+    .relation-issues { margin: 0; padding-left: 18px; }
+    .relation-issues .error { color: #c92a2a; }
+    .relation-issues .warning { color: #b26a00; }
+    .relation-ok { margin: 0; opacity: .7; }
+    .relation-empty { opacity: .7; }
+    .relation-parents { display: flex; gap: 6px; flex-wrap: wrap; }
+    .relation-inspector .relation-section { margin-top: 8px; }
+    .relation-inspector-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .relation-inspector-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  `;
+  document.head.append(style);
+}
+
+/**
+ * Relation list + member editor. The dialog is created once and repainted from
+ * the live project after every edit; map selection stays owned by app.js.
+ */
+export function installRelationPanel(deps) {
+  let dialog = null;
+  let currentId = null;
+
+  const project = () => deps.getProject();
+
+  const withEdit = (fn, label) => {
+    const ok = deps.edit(() => fn(project()), label);
+    paint();
+    return ok;
+  };
+
+  const relationOf = (id) => (project().relations || []).find((item) => item.id === id) || null;
+
+  function paint() {
+    if (!dialog) return;
+    const p = project();
+    const relations = p.relations || [];
+    if (!relationOf(currentId)) currentId = relations[0]?.id || null;
+    const query = dialog.querySelector('[data-relation-search]')?.value || '';
+    const list = dialog.querySelector('[data-relation-list]');
+    if (list) list.innerHTML = listMarkup(p, relations, currentId, query);
+    const editor = dialog.querySelector('[data-relation-editor]');
+    if (editor) editor.innerHTML = editorMarkup(p, relationOf(currentId));
+  }
+
+  function open(relationId = null) {
+    installStyles();
+    if (!dialog) {
+      dialog = document.createElement('dialog');
+      dialog.id = 'relationsDialog';
+      dialog.className = 'editor-dialog relation-dialog';
+      dialog.innerHTML = `
+        <div class="dialog-heading"><h2>关系</h2><button type="button" class="dialog-close" aria-label="关闭">×</button></div>
+        <div class="relation-body">
+          <aside class="relation-sidebar">
+            <div class="relation-toolbar">
+              <select data-relation-new-type>${CREATE_TYPES.map((type) =>
+                `<option value="${type}">${esc(typeLabel(type))}</option>`).join('')}</select>
+              <button type="button" data-relation-new>新建</button>
+            </div>
+            <input type="search" data-relation-search placeholder="搜索关系" autocomplete="off">
+            <div class="relation-list" data-relation-list></div>
+          </aside>
+          <section class="relation-editor" data-relation-editor></section>
+        </div>`;
+      dialog.querySelector('.dialog-close').onclick = () => dialog.close();
+      dialog.addEventListener('click', onClick);
+      dialog.addEventListener('change', onChange);
+      dialog.addEventListener('input', (event) => {
+        if (event.target.matches('[data-relation-search]')) paint();
+      });
+      document.body.append(dialog);
+      showFloatingDialog(dialog);
+    }
+    if (relationId) currentId = relationId;
+    else if (deps.getSelectedRelationIds().length) currentId = deps.getSelectedRelationIds()[0];
+    if (!dialog.open) showFloatingDialog(dialog);
+    paint();
+    return dialog;
+  }
+
+  function currentMembers() {
+    const relation = relationOf(currentId);
+    return relation ? relationMembers(project(), relation) : [];
+  }
+
+  function onClick(event) {
+    const row = event.target.closest('[data-relation-row]');
+    if (row && event.target.closest('button') === row) {
+      currentId = row.dataset.relationRow;
+      deps.setSelectedRelations([currentId]);
+      paint();
+      return;
+    }
+    const button = event.target.closest('button');
+    if (!button) return;
+    const data = button.dataset;
+    const p = project();
+
+    if (data.relationNew !== undefined) {
+      const type = dialog.querySelector('[data-relation-new-type]')?.value || 'multipolygon';
+      const members = deps.getSelectedFeatures().map(featureAsMember).filter(Boolean);
+      const created = { id: null };
+      deps.edit(() => {
+        const relation = createRelation(p, { tags: { type }, members });
+        created.id = relation.id;
+      }, '新建关系');
+      if (created.id) {
+        currentId = created.id;
+        deps.setSelectedRelations([currentId]);
+      }
+      paint();
+      return;
+    }
+    if (data.deleteRelation !== undefined) {
+      if (!currentId) return;
+      deps.edit(() => deleteRelation(p, currentId), '删除关系');
+      currentId = null;
+      deps.setSelectedRelations([]);
+      paint();
+      return;
+    }
+    if (data.addSelection !== undefined) {
+      const members = deps.getSelectedFeatures().map(featureAsMember).filter(Boolean);
+      if (!members.length) return deps.notify('请先在地图上选择对象');
+      withEdit(() => addMembers(p, currentId, members), '添加关系成员');
+      return;
+    }
+    if (data.selectMembers !== undefined) {
+      deps.setSelectedFeatures(memberFeatureIds(p, currentMembers()));
+      return;
+    }
+    if (data.zoomRelation !== undefined) {
+      deps.zoomToRelations([currentId]);
+      return;
+    }
+    if (data.reverseMembers !== undefined) {
+      withEdit(() => reverseMembers(p, currentId), '反转关系成员');
+      return;
+    }
+    if (data.memberUp !== undefined) {
+      const index = Number(data.memberUp);
+      if (index > 0) withEdit(() => reorderMembers(p, currentId, index, index - 1), '调整成员顺序');
+      return;
+    }
+    if (data.memberDown !== undefined) {
+      const index = Number(data.memberDown);
+      if (index < currentMembers().length - 1)
+        withEdit(() => reorderMembers(p, currentId, index, index + 1), '调整成员顺序');
+      return;
+    }
+    if (data.memberRemove !== undefined) {
+      const member = currentMembers()[Number(data.memberRemove)];
+      if (member) withEdit(() => removeMembers(p, currentId, [memberKey(member)]), '移除关系成员');
+      return;
+    }
+    if (data.tagAdd !== undefined) {
+      const tags = dialog.querySelector('.relation-tags');
+      tags?.insertAdjacentHTML('beforeend', '<div class="relation-tag-row"><input data-tag-key placeholder="键"><span>=</span><input data-tag-value placeholder="值"><button type="button" data-tag-remove>×</button></div>');
+      return;
+    }
+    if (data.tagRemove !== undefined) {
+      const remove = button.closest('.relation-tag-row');
+      remove?.remove();
+      commitTags();
+      return;
+    }
+    if (data.parentRelation !== undefined) {
+      currentId = data.parentRelation;
+      deps.setSelectedRelations([currentId]);
+      paint();
+    }
+  }
+
+  function commitTags() {
+    const relation = relationOf(currentId);
+    if (!relation || isLegacyAdminRelation(relation)) return;
+    const tags = {};
+    for (const row of dialog.querySelectorAll('.relation-tag-row')) {
+      const key = row.querySelector('[data-tag-key]')?.value?.trim();
+      const value = row.querySelector('[data-tag-value]')?.value ?? '';
+      if (key) tags[key] = value;
+    }
+    if (!tags.type) tags.type = relationTypeOf(relation) || relation.type || 'multipolygon';
+    withEdit(() => setRelationTags(project(), currentId, tags), '修改关系标签');
+  }
+
+  function onChange(event) {
+    const p = project();
+    const relation = relationOf(currentId);
+    if (!relation) return;
+    if (event.target.matches('[data-relation-name]')) {
+      const value = event.target.value;
+      withEdit(() => {
+        const live = relationOf(currentId);
+        if (live) live.name = value.trim();
+      }, '修改关系名称');
+      return;
+    }
+    if (event.target.matches('[data-member-role]')) {
+      const index = Number(event.target.dataset.memberRole);
+      withEdit(() => changeMemberRole(p, currentId, index, event.target.value), '修改成员角色');
+      return;
+    }
+    if (event.target.matches('[data-tag-key],[data-tag-value]')) commitTags();
+  }
+
+  function renderInspector(container) {
+    installStyles();
+    const p = project();
+    const id = deps.getSelectedRelationIds()[0];
+    const relation = (p.relations || []).find((item) => item.id === id);
+    if (!relation) return false;
+    const type = relationTypeOf(relation);
+    const legacy = isLegacyAdminRelation(relation);
+    const members = relationMembers(p, relation);
+    const issues = validateRelation(p, relation);
+    container.innerHTML = `<div class="relation-inspector">
+      <div class="relation-inspector-head">
+        <span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>
+        <strong>${esc(relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type))}</strong>
+      </div>
+      <p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}</p>
+      <div class="relation-inspector-actions">
+        <button type="button" data-inspector-edit>编辑关系…</button>
+        <button type="button" data-inspector-members>选择成员</button>
+        <button type="button" data-inspector-zoom>缩放到关系</button>
+        <button type="button" data-inspector-delete>删除</button>
+      </div>
+      <div class="relation-section"><h3>成员</h3>
+        <ul class="relation-issues">${members.map((member) =>
+          `<li>${esc(member.type)} · ${esc(memberLabel(p, member))}${member.role ? ` · ${esc(member.role)}` : ''}</li>`).join('') || '<li>暂无成员</li>'}</ul>
+      </div>
+      <div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>
+    </div>`;
+    container.querySelector('[data-inspector-edit]').onclick = () => open(relation.id);
+    container.querySelector('[data-inspector-members]').onclick = () =>
+      deps.setSelectedFeatures(memberFeatureIds(p, members));
+    container.querySelector('[data-inspector-zoom]').onclick = () => deps.zoomToRelations([relation.id]);
+    container.querySelector('[data-inspector-delete]').onclick = () => {
+      deps.edit(() => deleteRelation(p, relation.id), '删除关系');
+      deps.setSelectedRelations([]);
+      deps.refresh();
+    };
+    return true;
+  }
+
+  return {
+    open,
+    close: () => dialog?.close(),
+    isOpen: () => !!dialog?.open,
+    renderInspector,
+    refresh: paint,
+  };
+}

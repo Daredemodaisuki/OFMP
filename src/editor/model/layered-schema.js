@@ -1,5 +1,6 @@
 import { isTextFeature } from './catalog.js';
 import { propertyDisposition } from './properties.js';
+import { relationMembers } from './relation-model.js';
 
 export const FILE_SCHEMA_VERSION = 6;
 export const DATA_MODEL_VERSION = 2;
@@ -285,7 +286,9 @@ export function toLayeredProject(project) {
       id: relation.id,
       oid: oidOf(relation),
       tags: clone(relation.tags || { type: relation.type }),
-      members: clone(relation.members || []),
+      // Legacy `{a,b}` administrative relations get a derived member mirror on
+      // every save, so a planet remap of `a`/`b` can never leave stale members.
+      members: relationMembers(project, relation),
       osm: osmMeta(relation.osm),
     };
     domain.osmMeta[ref('relation', relation.id)] = {

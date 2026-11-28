@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test';
+﻿﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
@@ -76,7 +76,14 @@ test('layered save writes OSM entities, native entities, domain and render separ
   assert.ok(layered.render.entities[`osm:node:${poi.nodes[0]}`]);
   assert.equal(layered.entities.ofmp.points, undefined);
   assert.equal(layered.entities.osm.relations['legacy-admin'].oid, null);
-  assert.deepEqual(layered.entities.osm.relations['legacy-admin'].members, []);
+  // 旧断言（阶段 A 迁移前）：legacy 关系不写成员镜像。
+  // assert.deepEqual(layered.entities.osm.relations['legacy-admin'].members, []);
+  // 等价新测试：tests/entities/relation-model.test.mjs
+  //   “legacy administrative relation persists a derived member mirror”
+  assert.deepEqual(layered.entities.osm.relations['legacy-admin'].members, [
+    { type: 'node', ref: label.nodes[0], role: 'label' },
+    { type: 'way', ref: building.id, role: 'outer' },
+  ]);
   assert.equal(layered.domain.osmMeta['osm:relation:legacy-admin'].legacy.a, label.id);
   assert.equal(layered.render.assets.references.length, 1);
 });

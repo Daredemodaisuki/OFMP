@@ -4,6 +4,9 @@ import { canvasColor } from './editor/model/style-theme.js';
 import {installFillTool} from './editor/ui/fill-tool.js';
 import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
+import { installRelationPanel } from './editor/ui/relation-panel.js';
+import { hitRelation, relationBounds, relationLayerMarkup } from './editor/render/relation.js';
+import { deleteRelation } from './editor/relation/commands.js';
 import {isAdministrativePlace,isAdministrativeBoundary,adminLevel,boundaryCategory,
   setAdminRelation,maintainAdministrativeBoundaries,primeAdministrativeTopology,remapAdministrativeSelection} from './editor/model/administrative-boundaries.js';
 import { issueMarker } from './editor/render/issue-marker.js';
@@ -306,6 +309,7 @@ if (mobile) installAndroidInput(map, {
 const NODE_HIT_RADIUS_PX = mobile ? 10 : 6;
 let project = createProject(),
   selected = [],
+  selectedRelations = [],
   active = mobile ? localStorage.getItem('ofmp.android.activeLayer') || 'primary' : 'street',
   activeLabelPlace = LABEL_DEFAULT_PLACE,
   tool = 'select',
@@ -396,6 +400,7 @@ let circleTool = null;
 let roadJunctionUI = null;
 let engineeringUI = null;
 let railwayUI = null;
+let relationUI = null;
 let smartRoadUI = null;
 let administrativeUI = null, administrativeDrawingPlace = null;
 let fillUI = null;
@@ -565,6 +570,59 @@ function roadCrossingContext(feature) {
   };
 }
 const selectedFeatures = () => selected.map(featureById).filter(Boolean);
+// Relation selection is a parallel set: features keep owning drag/edit gestures
+// while a relation is highlighted or inspected on its own.
+function selectRelationIds(ids) {
+  selectedRelations = [...new Set(ids || [])].filter((id) =>
+    (project.relations || []).some((relation) => relation.id === id));
+  if (selectedRelations.length) {
+    selected = [];
+    referenceSelection = null;
+    selectedSpan = null;
+    markNodes(null, []);
+  }
+  setTool('select', true, { preserveSelection: true, deferRender: true });
+  render();
+  panels();
+  relationUI?.refresh?.();
+}
+function selectFeatureIds(ids) {
+  selected = [...new Set(ids || [])].filter(featureById);
+  selectedRelations = [];
+  referenceSelection = null;
+  selectedSpan = null;
+  markNodes(null, []);
+  setTool('select', true, { preserveSelection: true, deferRender: true });
+  render();
+  panels();
+}
+function zoomToRelations(ids) {
+  const boxes = (ids || [])
+    .map((id) => (project.relations || []).find((relation) => relation.id === id))
+    .filter(Boolean)
+    .map((relation) => relationBounds(project, relation, { revision: contentRevision }))
+    .filter(Boolean);
+  if (!boxes.length) return;
+  const box = boxes.reduce((a, b) => ({
+    x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+    x2: Math.max(a.x2, b.x2), y2: Math.max(a.y2, b.y2),
+  }));
+  const pad = Math.max(box.x2 - box.x, box.y2 - box.y, 1) * 0.15;
+  const ratio = map.clientWidth / Math.max(1, map.clientHeight);
+  let w = box.x2 - box.x + pad * 2;
+  let h = box.y2 - box.y + pad * 2;
+  if (w / h < ratio) w = h * ratio;
+  else h = w / ratio;
+  view = {
+    x: (box.x + box.x2) / 2 - w / 2,
+    y: (box.y + box.y2) / 2 - h / 2,
+    w,
+    h,
+  };
+  zoomLevels.reset(scale());
+  invalidateScene();
+  render();
+}
 let patchRoadPaintOnNextRender = false;
 let appendPointOnNextRender = false;
 function invalidateScene({pointOnly = false,appendOnly = false,unchangedRoads=false,affine=null,styleFeatureIds=null,geometryFeatureIds=null,nodeIds=null,
@@ -1793,8 +1851,13 @@ function renderFrame() {
     ? project.extensions.planet.graticule !== false
     : !!project.extensions.gridVisible;
   const selectionBadge = $('selectionBadge');
+  if (selectedRelations.length)
+    selectedRelations = selectedRelations.filter((id) =>
+      (project.relations || []).some((relation) => relation.id === id));
   if (selectionBadge) selectionBadge.textContent =
-    referenceSelection ? '图片' : nodeSet.size && selected.includes(nodeOwner)
+    referenceSelection ? '图片' : selectedRelations.length
+      ? selectedRelations.length + ' 个关系'
+      : nodeSet.size && selected.includes(nodeOwner)
       ? nodeSet.size + ' 个节点'
       : selected.length
         ? selected.length + ' 个对象'
@@ -2074,6 +2137,12 @@ function renderFrame() {
   }
   lines.push(administrativeUI?.overlay()||'');
   lines.push(fillUI?.overlay()||'');
+  if (!isPlanet(project) || planetUI?.isEditing?.())
+    lines.push(relationLayerMarkup(project, {
+      scale: renderScale,
+      selectedIds: selectedRelations,
+      revision: contentRevision,
+    }));
   updateEditorOverlay(lines.join(''));
   refreshEngineeringOverlay();
   if (labelEditor && $('mapLabelEditor').value !== labelEditor.initialValue)
@@ -2490,9 +2559,13 @@ function panels() {
     propertyTabs($('properties'),'road',`side-range:${selected.join(',')}`);
     return;
   }
+  if (!selected.length && selectedRelations.length && relationUI?.renderInspector($('properties')))
+    return;
   const selectionBadge = $('selectionBadge');
   if (selectionBadge) selectionBadge.textContent =
-    referenceSelection ? '图片' : nodeSet.size && selected.includes(nodeOwner)
+    referenceSelection ? '图片' : selectedRelations.length
+      ? `${selectedRelations.length} 个关系`
+      : nodeSet.size && selected.includes(nodeOwner)
       ? nodeSet.size + ' 个节点'
       : selected.length
         ? `${selected.length} 个对象`
@@ -2897,8 +2970,16 @@ function removeSelectedObjects() {
   selected = [];
 }
 
+function deleteSelectedRelations() {
+  if (!selectedRelations.length) return;
+  return edit(() => {
+    for (const id of selectedRelations) deleteRelation(project, id);
+    selectedRelations = [];
+  }, '删除关系');
+}
+
 function deleteSelected() {
-  if (!selected.length) return;
+  if (!selected.length) return deleteSelectedRelations();
   if(rememberCustomAppearance(project, featureById(selected.at(-1))))snapshotCache=null;
   if (currentStructureSpan()) {
     const { featureId, spanId } = selectedSpan;
@@ -2975,6 +3056,7 @@ function mergeSelected() {
 }
 function selectReference(id, { transform = false } = {}) {
   selected = [];
+  selectedRelations = [];
   setTool('select', false, { transform, deferRender: true });
   referenceSelection = id;
   referenceSelectionLayers = project.extensions.layers;
@@ -4277,6 +4359,7 @@ map.addEventListener('pointerdown', (e) => {
   }
   const f = featureById(selected[0]);
   let target = hit(q, true, 'same-layer');
+  if (target) selectedRelations = [];
   if (tool === 'select' && !target) {
     const ref = [...project.references].reverse().find(ref => referenceVisible(project, ref) &&
       !referenceLocked(project, ref) && referenceHit(ref, q, scale(), false));
@@ -4287,6 +4370,17 @@ map.addEventListener('pointerdown', (e) => {
         start: q, before: snapshot(), moved: false, snapRevision: contentRevision };
       const coordinates = !ref.svgMarkup && ref.kind !== 'vector' && localPlanetCoordinates(project);
       if (coordinates) drag.geographic = { coordinates, ...localReferenceTransform(ref, coordinates) };
+      return;
+    }
+  }
+  if (tool === 'select' && !target) {
+    const relationTarget = hitRelation(project, q, {
+      tolerance: 8 / scale(),
+      revision: contentRevision,
+    });
+    if (relationTarget) {
+      clickContext = null;
+      selectRelationIds([relationTarget.relationId]);
       return;
     }
   }
@@ -6777,6 +6871,7 @@ function beginAdministrativeDrawing(place) {
   render();panels();
 }
 function selectWithinRegion(box, region, anchor, wholeCanvas = false) {
+  selectedRelations = [];
   const config = settings(project), layer = anchor?.category || active;
   const group = selectionGroup(anchor, layer), z = osmZoom(zoomLevels.layoutScale);
   const candidates = tileCache.querySource(project, revision, zoomLevels.layoutScale, box, visible)
@@ -6818,8 +6913,8 @@ function commandEnabled(action) {
     return !!ref && !referenceLocked(project,ref) && !ref.projectionMesh && !ref.svgMarkup && ref.kind!=='vector';
   }
   if (action === 'finish') return draft.length > 1;
-  if (['deleteFeature', 'merge'].includes(action))
-    return selected.length > 0;
+  if (action === 'deleteFeature') return selected.length > 0 || selectedRelations.length > 0;
+  if (action === 'merge') return selected.length > 0;
   if (action === 'undo') return draft.length > 0 || history.length > 0;
   if (action === 'redo') return future.length > 0;
   return true;
@@ -6830,7 +6925,7 @@ const planetOverviewUnavailable = new Set([
   'insertNode', 'hole', 'snap', 'hideLayer', 'lockLayer', 'layerOpacity', 'viewOnly',
   'labels',
   'simplify', 'smooth', 'boolean', 'joinRoad', 'connector', 'roundabout', 'railwayDouble',
-  'railwayTurnout', 'railwayPlatform', 'engineering', 'fill', 'check', 'inspector',
+  'railwayTurnout', 'railwayPlatform', 'engineering', 'fill', 'check', 'inspector', 'relations',
   'interface:showShortcutHints', 'interface:showLayerBadge', 'interface:showMapCaption',
   'interface:showDrawingToolbar',
 ]);
@@ -6876,7 +6971,7 @@ function runCommand(action) {
     return;
   }
   if (action === 'clearSelection') {
-    selected = []; referenceSelection = null; markNodes(null,[]); render(); panels(); return;
+    selected = []; referenceSelection = null; selectedRelations = []; markNodes(null,[]); render(); panels(); return;
   }
   if (action === 'raiseLevel' || action === 'lowerLevel') {
     const delta = action === 'raiseLevel' ? 1 : -1;
@@ -6909,6 +7004,7 @@ function runCommand(action) {
   if (action === 'selectAll') {
     const anchor = selected.map(featureById).find(Boolean);
     setTool('select', false, { preserveSelection: true });
+    selectedRelations = [];
     const box = { x: 0, y: 0, x2: project.extent.width, y2: project.extent.height };
     selected = selectWithinRegion(box, boxRegion(box), anchor, true);
     selectedSpan = null;
@@ -6987,6 +7083,7 @@ function runCommand(action) {
   if (action === 'joinPaths') return mergeSelected();
   if (action === 'breakPaths') return disconnectSelected();
   if (action === 'inspector') return !mobile && sidebars.toggleRight();
+  if (action === 'relations') return relationUI?.open();
   if (action === 'contentPanel') return sidebars.toggleLeft();
   if (action === 'draw') {
     planetUI?.toMap();
@@ -7370,6 +7467,7 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   if (engineeringUI?.isActive()) engineeringUI.close();
   await advanced?.flush();
   markNodes(null, []);
+  selectedRelations = [];
   // Object URLs belong to the old project.  Releasing them before preparing
   // previews for the new project prevents two large SVG scenes from coexisting
   // during an open operation.
@@ -8217,7 +8315,7 @@ window.__ofmpPerformanceTarget = () => {
   }
   return null;
 };
-window.__ofmpSelectionSummary = () => ({ selected, nodeOwner, nodes: nodeSet.size, tool, active, viewOnly,
+window.__ofmpSelectionSummary = () => ({ selected, selectedRelations, nodeOwner, nodes: nodeSet.size, tool, active, viewOnly,
   referenceSelection,
   selectedFeatures: selected.map((id) => featureById(id)).filter(Boolean).map((feature) => ({
     id: feature.id, category: feature.category, geometry: feature.geometry, nodes: feature.nodes?.length, visible: visible(feature),
@@ -8280,6 +8378,17 @@ administrativeUI=installAdministrativeTool({map,getProject:()=>project,getScale:
   getRevision:()=>contentRevision,getGeometryRevision:()=>geometryRevision,coord,edit,render:scheduleRender,setTool,visible,editable,notify,
   onCursor:q=>{cursorOnMap=true;cursorWorld=q;$('position').textContent=`X ${Math.round(q.x)} m · Y ${Math.round(q.y)} m · Z ${osmZoom(zoomLevels.layoutScale).toFixed(1)}`;},
   select:ids=>{selected=ids;}});
+relationUI=installRelationPanel({
+  getProject:()=>project,
+  getSelectedRelationIds:()=>selectedRelations,
+  getSelectedFeatures:()=>selected.map(featureById).filter(Boolean),
+  setSelectedRelations:selectRelationIds,
+  setSelectedFeatures:selectFeatureIds,
+  zoomToRelations,
+  edit,
+  notify,
+  refresh:()=>{render();panels();},
+});
 const sidebars = installSidebars();
 const layerPicker = installLayerPicker({
   onModeChange: (mode) => {
