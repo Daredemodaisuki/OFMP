@@ -3,6 +3,7 @@ import '../../vendor/clipper.js';
 import { allNodes, ringPoints, clearUnusedNodes } from './rings.js';
 import { uid } from '../model/model.js';
 import { validArea } from './topology.js';
+import { addFeatures } from '../runtime/feature-adapter.js';
 const clip = globalThis.polygonClipping;
 export const areaGeometry = (p, f) => ringPoints(p, f).map((r) => r.map((q) => [q.x, q.y]));
 
@@ -85,10 +86,10 @@ export function applyAreaParts(p, parts, { keepOriginals = false, sourceIds = pa
   }
   const removed = new Set(keepOriginals ? [] : sourceIds);
   p.features = p.features.filter((f) => !removed.has(f.id));
-  p.features.push(...copies);
+  const inserted = addFeatures(p, copies);
   p.relations = p.relations.filter((r) => !removed.has(r.a) && !removed.has(r.b));
   clearUnusedNodes(p);
-  return copies;
+  return inserted;
 }
 
 export function applyAreaResult(p, ids, result, { keepOriginals = false, preserveIds = [] } = {}) {
@@ -105,10 +106,10 @@ export function applyAreaResult(p, ids, result, { keepOriginals = false, preserv
   ));
   // Related metadata on the principal object survives; consumed geometry does not.
   p.features = p.features.filter((f) => !removed.has(f.id));
-  p.features.push(...copies);
+  const inserted = addFeatures(p, copies);
   p.relations = p.relations.filter((r) => !removed.has(r.a) && !removed.has(r.b));
   clearUnusedNodes(p);
-  return copies;
+  return inserted;
 }
 export function holePreview(p, f, points) {
   if (!f || f.geometry !== 'polygon') throw Error('请选择一个面');

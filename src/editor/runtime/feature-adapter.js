@@ -1,10 +1,22 @@
 import { isTextFeature } from '../model/catalog.js';
 import { ensureProperties, propertyDisposition } from '../model/properties.js';
 import { ofmpRef, osmRef, parseRef } from '../entities/ref.js';
-import { emptyRenderEntry, listRefs, removeEntity } from './layered-runtime.js';
+import { entityRecord, listRefs, removeEntity } from './layered-runtime.js';
 
 const tagValue = (value) => (typeof value === 'string' ? value : String(value));
 const tagPresent = (value) => value != null && value !== '' && value !== 'no' && value !== 'false';
+
+// Fields with an explicit layer home. Anything else on a flat feature record is
+// editor metadata (openPath, attachment, generator marks…) which lives in the
+// domain record's `extra` bag so it survives save, copy and undo unchanged.
+const FEATURE_KEYS = new Set([
+  'id', 'category', 'geometry', 'nodes', 'holes', 'name', 'level', 'structure',
+  'style', 'styleRanges', 'label', 'display', 'tags', 'properties',
+  'spans', 'routeMembers', 'extensions', 'oid', 'osm',
+]);
+const extraOf = (record) =>
+  Object.fromEntries(Object.entries(record || {}).filter(([key]) => !FEATURE_KEYS.has(key)));
+const hasKeys = (value) => value && Object.keys(value).length > 0;
 
 const define = (target, key, get, set) => {
   Object.defineProperty(target, key, {
@@ -17,16 +29,31 @@ const define = (target, key, get, set) => {
 const hidden = (target, key, value) =>
   Object.defineProperty(target, key, { value, enumerable: false, writable: true, configurable: true });
 
-const ensureRender = (project, ref) => (project.render.entities[ref] ??= emptyRenderEntry());
+// Bindings start with only a style slot so "no authored appearance" stays
+// distinguishable from "empty appearance" on freshly created features.
+const ensureRender = (project, ref) => (project.render.entities[ref] ??= { style: {} });
 
 function bindRender(feature, render) {
-  define(feature, 'style', () => render.style, (value) => { render.style = value; });
+  define(feature, 'style', () => (render.style ??= {}), (value) => { render.style = value || {}; });
+  // Absent appearance stays absent, matching the flat feature contract that
+  // distinguishes "authored" zoom ranges/labels from defaults.
   define(feature, 'styleRanges', () => render.styleRanges, (value) => { render.styleRanges = value; });
   define(feature, 'label', () => render.label, (value) => { render.label = value; });
   define(feature, 'display', () => render.display, (value) => { render.display = value; });
 }
 
-function bindOsmTags(feature, tags) {
+// Expose persisted editor-only fields as live props; new keys added at runtime
+// stay ordinary props and are picked up by the writer as extras again.
+function bindExtras(feature, domain) {
+  const extra = domain.extra;
+  if (!extra) return;
+  for (const key of Object.keys(extra)) {
+    if (FEATURE_KEYS.has(key) || Object.hasOwn(feature, key)) continue;
+    define(feature, key, () => extra[key], (value) => { extra[key] = value; });
+  }
+}
+
+function bindOsmTags(feature, tags, domain = null) {
   define(feature, 'tags', () => tags, (value) => {
     Object.keys(tags).forEach((key) => delete tags[key]);
     Object.assign(tags, value || {});
@@ -39,14 +66,22 @@ function bindOsmTags(feature, tags) {
     else tags.layer = String(value);
   });
   define(feature, 'structure', () =>
-    tagPresent(tags.tunnel) ? 'tunnel' : tagPresent(tags.bridge) ? 'bridge' : 'ground', (value) => {
-    if (value === 'bridge') {
+    domain?.structure ?? (tagPresent(tags.tunnel) ? 'tunnel' : tagPresent(tags.bridge) ? 'bridge' : 'ground'), (value) => {
+    if (value === 'elevated') {
+      // Legacy synonym used by footbridges; OSM still only knows bridge=yes.
+      if (domain) domain.structure = 'elevated';
+      tags.bridge = 'yes';
+      delete tags.tunnel;
+    } else if (value === 'bridge') {
+      if (domain) delete domain.structure;
       tags.bridge = 'yes';
       delete tags.tunnel;
     } else if (value === 'tunnel') {
+      if (domain) delete domain.structure;
       tags.tunnel = 'yes';
       delete tags.bridge;
     } else {
+      if (domain) delete domain.structure;
       delete tags.bridge;
       delete tags.tunnel;
     }
@@ -70,13 +105,14 @@ function bindWay(project, ref) {
   define(feature, 'holes', () => entity.holes, (value) => { entity.holes = value; });
   define(feature, 'oid', () => entity.oid ?? null, (value) => { entity.oid = value; });
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
-  bindOsmTags(feature, entity.tags);
+  bindOsmTags(feature, entity.tags, domain);
   define(feature, 'name', () => domain.displayName ?? entity.tags.name ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'spans', () => (domain.spans ??= []), (value) => { domain.spans = value || []; });
   define(feature, 'routeMembers', () => (domain.routeMembers ??= []), (value) => { domain.routeMembers = value || []; });
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
+  bindExtras(feature, domain);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -86,14 +122,14 @@ function bindPoint(project, ref) {
   const parsed = parseRef(ref);
   const entity = project.entities.osm.nodes[parsed.id];
   if (!entity) return null;
-  entity.tags ??= {};
   const domain = (project.domain.osmMeta[ref] ??= { geometry: 'point', point: true });
   domain.featureId ??= parsed.id;
+  domain.tags ??= entity.tags ? { ...entity.tags } : {};
   domain.properties ??= structuredClone(domain.domainProperties || {});
   const nodes = [parsed.id];
   const feature = {};
   define(feature, 'id', () => domain.featureId, (value) => { domain.featureId = value; });
-  define(feature, 'geometry', () => 'point');
+  define(feature, 'geometry', () => domain.geometry || 'point', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
   define(feature, 'nodes', () => nodes, (value) => {
     const next = value?.[0];
@@ -109,16 +145,17 @@ function bindPoint(project, ref) {
     nodes[0] = next;
     feature.__ref = newRef;
   });
-  define(feature, 'holes', () => []);
+  define(feature, 'holes', () => (domain.holes ??= []), (value) => { domain.holes = value || []; });
   define(feature, 'oid', () => entity.oid ?? null, (value) => { entity.oid = value; });
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
-  bindOsmTags(feature, entity.tags);
-  define(feature, 'name', () => domain.displayName ?? entity.tags.name ?? '', (value) => { domain.displayName = value; });
+  bindOsmTags(feature, domain.tags, domain);
+  define(feature, 'name', () => domain.displayName ?? domain.tags.name ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'spans', () => [], () => {});
   define(feature, 'routeMembers', () => [], () => {});
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
+  bindExtras(feature, domain);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -140,7 +177,7 @@ function bindText(project, ref) {
   const nodes = nodeId ? [nodeId] : [];
   const feature = {};
   define(feature, 'id', () => entity.id);
-  define(feature, 'geometry', () => 'point');
+  define(feature, 'geometry', () => domain.geometry || 'point', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
   define(feature, 'nodes', () => nodes, (value) => {
     const next = value?.[0] ?? null;
@@ -160,6 +197,7 @@ function bindText(project, ref) {
   define(feature, 'routeMembers', () => [], () => {});
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
+  bindExtras(feature, domain);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -174,8 +212,8 @@ function decorateAssemblyExtensions(extensions, entity) {
     },
     smartFill: {
       enumerable: true, configurable: true,
-      get: () => entity.generator,
-      set: (value) => { entity.generator = value; },
+      get: () => entity.generator ?? undefined,
+      set: (value) => { entity.generator = value ?? null; },
     },
   });
   return extensions;
@@ -196,6 +234,8 @@ function bindAssembly(project, ref) {
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
   define(feature, 'nodes', () => entity.axis.nodes, (value) => { entity.axis.nodes = value; });
   define(feature, 'holes', () => (domain.holes ??= []), (value) => { domain.holes = value || []; });
+  define(feature, 'oid', () => null, () => {});
+  define(feature, 'osm', () => null, () => {});
   define(feature, 'tags', () => domain.tags, (value) => { domain.tags = value || {}; });
   define(feature, 'name', () => domain.displayName ?? domain.tags.name ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
@@ -205,8 +245,17 @@ function bindAssembly(project, ref) {
   define(feature, 'routeMembers', () => (domain.routeMembers ??= []), (value) => { domain.routeMembers = value || []; });
   const extensions = (domain.extensions ??= {});
   decorateAssemblyExtensions(extensions, entity);
-  define(feature, 'extensions', () => extensions, (value) => { domain.extensions = decorateAssemblyExtensions(value || {}, entity); });
+  define(feature, 'extensions', () => extensions, (value) => {
+    // smartRoad/smartFill live in the assembly record, so an assigned
+    // extensions object must move them there instead of just decorating over
+    // the stale values.
+    const { smartRoad, smartFill, ...rest } = value || {};
+    if (smartRoad !== undefined) entity.parameters = smartRoad;
+    if (smartFill !== undefined) entity.generator = smartFill ?? null;
+    domain.extensions = decorateAssemblyExtensions(rest, entity);
+  });
   bindRender(feature, ensureRender(project, ref));
+  bindExtras(feature, domain);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -224,64 +273,103 @@ export function bindFeature(project, ref) {
 
 const isHandle = (value) => value && typeof value === 'object' && Object.hasOwn(value, '__ref');
 
-export class FeatureCollection extends Array {
-  // map/filter/slice must return plain arrays, otherwise domain.featureOrder
-  // would become a FeatureCollection and re-adopt ids as features.
-  static get [Symbol.species]() { return Array; }
+/**
+ * Detach a feature from its live layer bindings and return a plain record that
+ * callers may freely mutate before inserting it again. Handles are cloned
+ * through their enumerable getters, so this works for bound and plain features.
+ */
+export function cloneFeature(project, feature, { id } = {}) {
+  const record = structuredClone(feature);
+  delete record.__ref;
+  record.id = id ?? crypto.randomUUID();
+  return record;
+}
 
-  constructor(project, handles = []) {
-    super();
-    hidden(this, 'project', project);
-    for (const handle of handles) super.push(handle);
-  }
-
-  syncOrder() {
-    this.project.domain.featureOrder = this.map((feature) => feature.id);
-    hidden(this.project, '__features', this);
-  }
-
-  push(...items) {
-    for (const item of items) {
-      const handle = isHandle(item) ? item : adoptFeature(this.project, item, { invalidate: false });
-      if (handle) super.push(handle);
-    }
-    this.syncOrder();
-    return this.length;
-  }
-
-  unshift(...items) {
-    const handles = items
-      .map((item) => (isHandle(item) ? item : adoptFeature(this.project, item, { invalidate: false })))
-      .filter(Boolean);
-    super.unshift(...handles);
-    this.syncOrder();
-    return this.length;
-  }
-
-  splice(start, deleteCount, ...items) {
-    const removed = super.splice(start, deleteCount);
-    for (const feature of removed) if (feature?.__ref) removeEntity(this.project, feature.__ref);
-    const handles = items
-      .map((item) => (isHandle(item) ? item : adoptFeature(this.project, item, { invalidate: false })))
-      .filter(Boolean);
-    super.splice(start, 0, ...handles);
-    this.syncOrder();
-    return removed;
-  }
-
-  pop() {
-    const feature = super.pop();
-    if (feature?.__ref) removeEntity(this.project, feature.__ref);
-    this.syncOrder();
-    return feature;
-  }
-
-  shift() {
-    const feature = super.shift();
-    if (feature?.__ref) removeEntity(this.project, feature.__ref);
-    this.syncOrder();
-    return feature;
-  }
+/**
+ * A plain Array enriched with layer-aware mutation methods. Keeping the Array
+ * prototype (instead of subclassing) matters: map/filter return plain arrays and
+ * deep-equality checks against legacy `[feature]` literals keep working.
+ */
+function featureCollection(project, handles = []) {
+  const collection = [];
+  const syncOrder = () => {
+    project.domain.featureOrder = collection.filter(Boolean).map((feature) => feature.id);
+    hidden(project, '__features', collection);
+  };
+  // Resolve every item to a live handle (or keep null holes) without changing
+  // the collection; each mutator decides where the results belong.
+  const materialize = (items) =>
+    items.map((item) => {
+      if (item == null) return item;
+      // A handle whose layer record was deleted (removed then re-inserted, a
+      // common undo/merge pattern) must be written back from its snapshot.
+      const live = isHandle(item) && entityRecord(project, item.__ref);
+      if (live) return item;
+      return adoptFeature(
+        project,
+        isHandle(item) ? cloneFeature(project, item, { id: item.id }) : item,
+        { invalidate: false, siblings: items },
+      );
+    });
+  Object.defineProperties(collection, {
+    syncOrder: { value: syncOrder, configurable: true },
+    add: {
+      value: (...items) => {
+        const inserted = materialize(items);
+        for (const handle of inserted) Array.prototype.push.call(collection, handle);
+        if (inserted.length) syncOrder();
+        return inserted.filter(Boolean);
+      },
+      configurable: true,
+    },
+    push: {
+      value: (...items) => {
+        collection.add(...items);
+        return collection.length;
+      },
+      configurable: true,
+    },
+    unshift: {
+      value: (...items) => {
+        const inserted = materialize(items);
+        Array.prototype.unshift.apply(collection, inserted);
+        syncOrder();
+        return collection.length;
+      },
+      configurable: true,
+    },
+    splice: {
+      value: (start, deleteCount, ...items) => {
+        const removed = Array.prototype.splice.call(collection, start, deleteCount);
+        for (const feature of removed) if (feature?.__ref) removeEntity(project, feature.__ref);
+        const inserted = materialize(items);
+        Array.prototype.splice.apply(collection, [start, 0, ...inserted]);
+        syncOrder();
+        return removed;
+      },
+      configurable: true,
+    },
+    pop: {
+      value: () => {
+        const feature = Array.prototype.pop.call(collection);
+        if (feature?.__ref) removeEntity(project, feature.__ref);
+        syncOrder();
+        return feature;
+      },
+      configurable: true,
+    },
+    shift: {
+      value: () => {
+        const feature = Array.prototype.shift.call(collection);
+        if (feature?.__ref) removeEntity(project, feature.__ref);
+        syncOrder();
+        return feature;
+      },
+      configurable: true,
+    },
+  });
+  for (const handle of handles) Array.prototype.push.call(collection, handle);
+  return collection;
 }
 
 /**
@@ -291,7 +379,7 @@ export class FeatureCollection extends Array {
  */
 export function materializeFeatures(project) {
   if (project.__features) return project.__features;
-  const collection = new FeatureCollection(project);
+  const collection = featureCollection(project);
   for (const ref of listRefs(project)) {
     const handle = bindFeature(project, ref);
     if (handle) Array.prototype.push.call(collection, handle);
@@ -303,14 +391,36 @@ export function materializeFeatures(project) {
 export function replaceFeatures(project, items) {
   const current = materializeFeatures(project);
   const next = items
-    .map((item) => (isHandle(item) ? item : adoptFeature(project, item, { invalidate: false })))
+    .map((item) => {
+      if (item == null) return null;
+      if (isHandle(item) && entityRecord(project, item.__ref)) return item;
+      return adoptFeature(
+        project,
+        isHandle(item) ? cloneFeature(project, item, { id: item.id }) : item,
+        { invalidate: false, siblings: items },
+      );
+    })
     .filter(Boolean);
   const keep = new Set(next.map((feature) => feature.__ref));
-  for (const feature of current) if (!keep.has(feature.__ref)) removeEntity(project, feature.__ref);
-  const collection = new FeatureCollection(project, next);
+  for (const feature of current)
+    if (feature?.__ref && !keep.has(feature.__ref)) removeEntity(project, feature.__ref);
+  const collection = featureCollection(project, next);
   hidden(project, '__features', collection);
   project.domain.featureOrder = next.map((feature) => feature.id);
   return collection;
+}
+
+/**
+ * Append flat records to a project and return the inserted features. In the
+ * layered runtime every returned item is a live handle; a flat project returns
+ * inserted copies so callers never mutate the records they handed in.
+ */
+export function addFeatures(project, items) {
+  const features = project.features;
+  if (features && typeof features.add === 'function') return features.add(...items);
+  const inserted = structuredClone(items);
+  features.push(...inserted);
+  return inserted;
 }
 
 export function invalidateFeatures(project) {
@@ -328,7 +438,7 @@ function osmTagsOf(record) {
   const level = Number.isFinite(record.level) ? record.level : 0;
   if (level === 0) delete tags.layer;
   else tags.layer = String(level);
-  if (record.structure === 'bridge') {
+  if (record.structure === 'bridge' || record.structure === 'elevated') {
     tags.bridge = 'yes';
     delete tags.tunnel;
   } else if (record.structure === 'tunnel') {
@@ -345,16 +455,21 @@ function osmTagsOf(record) {
  * Write a flat feature record (from tools, clipboard or import) into the three
  * runtime layers and return its bound handle.
  */
-export function adoptFeature(project, record, { invalidate = true } = {}) {
+export function adoptFeature(project, record, { invalidate = true, siblings = null } = {}) {
   const id = record.id;
   if (!id) throw Error('新要素缺少 id');
+  const geometry = record.geometry || 'line';
   const { tags, domainProperties } = osmTagsOf(record);
-  const render = {
-    style: structuredClone(record.style || {}),
-    styleRanges: structuredClone(record.styleRanges || []),
-    label: structuredClone(record.label || {}),
-    display: structuredClone(record.display || {}),
-  };
+  const extraFields = extraOf(record);
+  const extraEntry = hasKeys(extraFields) ? { extra: structuredClone(extraFields) } : {};
+  const structureEntry =
+    record.structure && !['ground', 'bridge', 'tunnel'].includes(record.structure)
+      ? { structure: record.structure }
+      : {};
+  const render = { style: structuredClone(record.style || {}) };
+  if (record.styleRanges !== undefined) render.styleRanges = structuredClone(record.styleRanges);
+  if (record.label !== undefined) render.label = structuredClone(record.label);
+  if (record.display !== undefined) render.display = structuredClone(record.display);
 
   if (isTextFeature(record)) {
     const nodeId = record.nodes?.[0] ?? null;
@@ -370,6 +485,7 @@ export function adoptFeature(project, record, { invalidate = true } = {}) {
       level: record.level ?? 0, structure: record.structure ?? 'ground',
       tags: { ...(record.tags || {}) },
       extensions: structuredClone(record.extensions || {}),
+      ...extraEntry,
     };
     project.domain.featureOrder.push(id);
     project.render.entities[ofmpRef('text', id)] = render;
@@ -378,7 +494,7 @@ export function adoptFeature(project, record, { invalidate = true } = {}) {
   }
 
   if (record.extensions?.smartRoad?.enabled) {
-    const members = (project.__adoptSiblings || [])
+    const members = (siblings || project.__adoptSiblings || [])
       .filter((part) => part.extensions?.smartPart?.parent === id)
       .map((part) => ({
         role: part.extensions.smartPart.role || 'member',
@@ -399,8 +515,9 @@ export function adoptFeature(project, record, { invalidate = true } = {}) {
       level: record.level ?? 0, structure: record.structure ?? 'ground',
       spans: structuredClone(record.spans || []),
       routeMembers: structuredClone(record.routeMembers || []),
-      tags: { ...(record.tags || {}) },
+      tags,
       extensions: structuredClone(rest),
+      ...extraEntry,
     };
     project.domain.featureOrder.push(id);
     project.render.entities[ofmpRef('assembly', id)] = render;
@@ -408,18 +525,19 @@ export function adoptFeature(project, record, { invalidate = true } = {}) {
     return bindFeature(project, ofmpRef('assembly', id));
   }
 
-  if (record.geometry === 'point') {
+  if (geometry === 'point') {
     const nodeId = record.nodes?.[0];
     if (!nodeId) throw Error('点要素缺少节点');
-    project.entities.osm.nodes[nodeId] ??= { id: nodeId, x: 0, y: 0, oid: null, osm: null };
-    project.entities.osm.nodes[nodeId].tags = { ...tags };
+    project.entities.osm.nodes[nodeId] ??= { x: 0, y: 0 };
     const ref = osmRef('node', nodeId);
     project.domain.osmMeta[ref] = {
       category: record.category, geometry: 'point', point: true, featureId: id,
       displayName: record.name || undefined,
       properties: structuredClone(record.properties || {}),
       domainProperties,
+      tags: { ...tags },
       extensions: structuredClone(record.extensions || {}),
+      ...extraEntry,
     };
     project.domain.featureOrder.push(id);
     project.render.entities[ref] = render;
@@ -427,7 +545,7 @@ export function adoptFeature(project, record, { invalidate = true } = {}) {
     return bindFeature(project, ref);
   }
 
-  if (record.geometry === 'line' || record.geometry === 'polygon') {
+  if (geometry === 'line' || geometry === 'polygon') {
     project.entities.osm.ways[id] = {
       id, oid: record.oid ?? null,
       nodes: [...(record.nodes || [])],
@@ -436,13 +554,15 @@ export function adoptFeature(project, record, { invalidate = true } = {}) {
     };
     const ref = osmRef('way', id);
     project.domain.osmMeta[ref] = {
-      category: record.category, geometry: record.geometry,
+      category: record.category, geometry,
       displayName: record.name || undefined,
       properties: structuredClone(record.properties || {}),
       domainProperties,
+      ...structureEntry,
       spans: structuredClone(record.spans || []),
       routeMembers: structuredClone(record.routeMembers || []),
       extensions: structuredClone(record.extensions || {}),
+      ...extraEntry,
     };
     project.domain.featureOrder.push(id);
     project.render.entities[ref] = render;

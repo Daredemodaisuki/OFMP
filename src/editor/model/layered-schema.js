@@ -5,6 +5,15 @@ export const FILE_SCHEMA_VERSION = 6;
 export const DATA_MODEL_VERSION = 2;
 
 const clone = (value) => (value === undefined ? undefined : structuredClone(value));
+// JSON persistence never keeps `undefined` values; runtime copies must agree,
+// otherwise an in-memory project differs from its own saved round trip.
+const pruneUndefined = (value) => {
+  if (Array.isArray(value)) return value.map(pruneUndefined);
+  if (!value || typeof value !== 'object') return value;
+  const result = {};
+  for (const [key, item] of Object.entries(value)) if (item !== undefined) result[key] = pruneUndefined(item);
+  return result;
+};
 const hasKeys = (value) => value && Object.keys(value).length > 0;
 const osmMeta = (value) => {
   if (!value) return null;
@@ -32,9 +41,9 @@ const RELATION_KEYS = new Set([
 
 const renderEntry = (feature) => ({
   style: clone(feature.style || {}),
-  styleRanges: clone(feature.styleRanges || []),
-  label: clone(feature.label || {}),
-  display: clone(feature.display || {}),
+  ...(feature.styleRanges !== undefined ? { styleRanges: clone(feature.styleRanges) } : {}),
+  ...(feature.label !== undefined ? { label: clone(feature.label) } : {}),
+  ...(feature.display !== undefined ? { display: clone(feature.display) } : {}),
 });
 
 const tagValue = (value) => (typeof value === 'string' ? value : String(value));
@@ -55,7 +64,7 @@ function osmViewOf(feature) {
   const level = Number.isFinite(feature.level) ? feature.level : 0;
   if (level === 0) delete tags.layer;
   else tags.layer = String(level);
-  if (feature.structure === 'bridge') {
+  if (feature.structure === 'bridge' || feature.structure === 'elevated') {
     tags.bridge = 'yes';
     delete tags.tunnel;
   } else if (feature.structure === 'tunnel') {
@@ -109,7 +118,7 @@ export function toLayeredProject(project) {
     entities: {},
     layers: {
       styles: clone(project.styles || {}),
-      display: clone(project.extensions?.display || {}),
+      display: pruneUndefined(clone(project.extensions?.display || {})),
       stylePolicies: clone(project.extensions?.stylePolicies || {}),
       styleTheme: clone(project.extensions?.styleTheme || {}),
     },
@@ -130,14 +139,29 @@ export function toLayeredProject(project) {
     pointTagsByNode.set(nodeId, osmViewOf(feature).tags);
   }
 
+  // Imported SVG source geometry is immutable until materialized. Share both
+  // its node-id arrays and the node objects themselves across undo states so
+  // the source spatial tree can be reused instead of rebuilt.
+  const sharedNodeIds = new Set();
+  for (const feature of project.features || []) {
+    if (!feature.extensions?.svgSource) continue;
+    for (const id of feature.nodes || []) sharedNodeIds.add(id);
+    for (const ring of feature.holes || []) for (const id of ring) sharedNodeIds.add(id);
+  }
+
   for (const [id, node] of Object.entries(project.nodes || {})) {
+    if (sharedNodeIds.has(id)) {
+      entities.osm.nodes[id] = node;
+      continue;
+    }
+    const nodeTags = pointTagsByNode.get(id) || {};
+    const oid = oidOf(node);
     entities.osm.nodes[id] = {
-      id,
-      oid: oidOf(node),
       x: node.x,
       y: node.y,
-      tags: { ...(pointTagsByNode.get(id) || {}) },
-      osm: osmMeta(node.osm),
+      ...(oid !== null ? { oid } : {}),
+      ...(node.osm ? { osm: clone(node.osm) } : {}),
+      ...(hasKeys(nodeTags) ? { tags: nodeTags } : {}),
     };
     const rest = extra(node, NODE_KEYS);
     if (hasKeys(rest)) domain.nodeMeta[id] = { extra: rest };
@@ -165,6 +189,12 @@ export function toLayeredProject(project) {
     const osmMetaEntry = {
       ...baseMeta,
       ...(hasKeys(domainProperties) ? { domainProperties } : {}),
+      // Legacy aliases such as `elevated` have no OSM tag of their own; keep
+      // them in the domain layer so a save/reload does not silently rename the
+      // structure to `bridge`.
+      ...(feature.structure && !['ground', 'bridge', 'tunnel'].includes(feature.structure)
+        ? { structure: feature.structure }
+        : {}),
       spans: clone(feature.spans || []),
       routeMembers: clone(feature.routeMembers || []),
     };
@@ -230,11 +260,15 @@ export function toLayeredProject(project) {
     }
 
     if (feature.geometry === 'line' || feature.geometry === 'polygon') {
+      // Imported SVG source geometry is immutable and shared across undo
+      // states until materialized; keep those array references so the source
+      // spatial index can be reused instead of rebuilt.
+      const shared = !!feature.extensions?.svgSource;
       entities.osm.ways[feature.id] = {
         id: feature.id,
         oid: oidOf(feature),
-        nodes: [...(feature.nodes || [])],
-        holes: clone(feature.holes || []),
+        nodes: shared ? feature.nodes : [...(feature.nodes || [])],
+        holes: shared ? feature.holes : clone(feature.holes || []),
         tags: osmTags,
         osm: osmMeta(feature.osm),
       };

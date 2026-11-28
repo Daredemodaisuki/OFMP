@@ -2,6 +2,9 @@ import { allNodes } from "../geometry/rings.js";
 import { styleContext, restoreStyleContext } from "../model/style-context.js";
 import { HistoryAssetStore, assetDigest } from './history-asset-store.js';
 import { normalizePlanetRoadMetrics } from '../../planet/road-metrics.js';
+import { toLayeredProject } from '../model/layered-schema.js';
+import { isRuntimeProject, runtimeProject } from '../runtime/runtime-project.js';
+import { materializeFeatures } from '../runtime/feature-adapter.js';
 
 function sourceStamp(feature, ref) {
   const { nodes, holes, ...metadata } = feature;
@@ -167,6 +170,9 @@ export class HistoryCodec {
   }
 
   capture(project, {pointOnly=false,appendOnly=false,styleFeatureIds=null,nodeIds=null,geometryFeatureIds=null,planetReferenceOnly=false}={}) {
+    // Restored states must keep the same runtime shape as the live project;
+    // otherwise the first undo silently downgrades the editor to flat features.
+    this.layered = isRuntimeProject(project);
     const configs={},configPointers={};
     const pack = value => compactStringAssets(JSON.stringify(value), string => this.intern(string));
     const config = (value,threshold=0,key=null) => {
@@ -385,7 +391,34 @@ export class HistoryCodec {
       );
       normalizePlanetRoadMetrics(project);
     }
-    return project;
+    if (!this.layered) return project;
+    const runtime = runtimeProject(toLayeredProject(project));
+    if ((project.features || []).some((feature) => feature?.extensions?.svgSource))
+      this.primeSvgCache(runtime, project.features);
+    return runtime;
+  }
+
+  /**
+   * The flat restore snapshots the immutable SVG asset cache against its own
+   * feature objects. Re-register the same entries for the runtime handles so
+   * the first capture after an undo does not re-serialize huge coordinates.
+   */
+  primeSvgCache(runtime, restoredFeatures) {
+    const byId = new Map((restoredFeatures || []).map((feature) => [feature?.id, feature]));
+    const references = new Map((runtime.references || []).map((reference) => [reference.id, reference]));
+    for (const feature of materializeFeatures(runtime)) {
+      const source = byId.get(feature.id);
+      const cached = source && this.svgCache.get(source);
+      if (!cached) continue;
+      this.svgCache.set(feature, {
+        ...cached,
+        // Recompute against the handle's own metadata: JSON key order differs
+        // from the restored flat record.
+        stamp: sourceStamp(feature, references.get(feature.extensions?.svgSource?.refId)),
+        nodes: feature.nodes,
+        holes: feature.holes,
+      });
+    }
   }
 
   compactNodes(nodes, owner,changedIds=null) {

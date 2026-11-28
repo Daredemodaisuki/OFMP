@@ -57,6 +57,9 @@ export function renderFields(project, feature) {
   const ref = featureRef(feature);
   const stored = ref ? project?.render?.entities?.[ref] : null;
   if (!stored) return feature;
+  // A layered runtime handle already reads straight from the render record; do
+  // not detach it into a plain copy, which would drop the live bindings.
+  if (feature.style === stored.style && feature.styleRanges === stored.styleRanges) return feature;
   return {
     ...feature,
     style: stored.style ?? feature.style ?? {},
