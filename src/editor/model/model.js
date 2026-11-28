@@ -30,7 +30,7 @@ import { initializeObjectPaint } from './style-resolver.js';
 import { normalizeProjectLineStyles,normalizeLineStyle } from './line-style-schema.js';
 import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
-import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, fromLayeredProject, isLayeredProject } from './layered-schema.js';
+import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, fromLayeredProject, isLayeredProject } from './layered-schema.js';
 export const VERSION = FILE_SCHEMA_VERSION;
 export { DATA_MODEL_VERSION };
 const withCategoryDefaults = (record) => {

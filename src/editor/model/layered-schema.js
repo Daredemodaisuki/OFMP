@@ -25,7 +25,7 @@ const FEATURE_KEYS = new Set([
   'style', 'styleRanges', 'label', 'display', 'tags', 'properties',
   'spans', 'routeMembers', 'extensions', 'oid', 'osm',
 ]);
-const NODE_KEYS = new Set(['x', 'y', 'tags', 'oid', 'osm']);
+const NODE_KEYS = new Set(['id', 'x', 'y', 'tags', 'oid', 'osm']);
 const RELATION_KEYS = new Set([
   'id', 'oid', 'type', 'a', 'b', 'name', 'tags', 'members', 'osm', 'extensions',
 ]);
@@ -307,11 +307,17 @@ export function serializeProject(project) {
 }
 
 /**
- * Rehydrate the layered file into the flat runtime project used by the current
- * editor. This keeps the existing rendering/editing/history code working while
- * the persisted format is already layered.
+ * Rehydrate the layered file into the flat runtime project.
  */
 export function fromLayeredProject(data) {
+  return flattenLayeredProject(data);
+}
+
+/**
+ * Rehydrate the layered file into the legacy flat object. Kept as the
+ * normalization step for migrations and v1 files.
+ */
+export function flattenLayeredProject(data) {
   if (!isLayeredProject(data)) return data;
 
   const domain = data.domain || {};
