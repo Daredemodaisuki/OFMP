@@ -119,7 +119,7 @@ export const BASE_CATEGORIES = [
   {id: "runway", name: "跑道", group: "路网", geometry: "line", order: 81, osm: {aeroway: "runway"}},
   {id: "taxiway", name: "滑行道", group: "路网", geometry: "line", order: 82, osm: {aeroway: "taxiway"}},
 
-  {id: "rail", name: "干线铁路", geometry: "line", group: "交通路线", order: 35, osm: {railway: "rail", usage:"main"}},
+  {id: "rail", name: "铁路", geometry: "line", group: "交通路线", order: 35, osm: {railway: "rail"}},
   {id: "rail_highspeed", name: "高速铁路", geometry: "line", group: "交通路线", order: 35, osm: {railway: "rail", highspeed: "yes"}},
   {id: "rail_branch", name: "支线铁路", geometry: "line", group: "交通路线", order: 35, osm: {railway: "rail", usage: "branch"}},
   {id: "rail_industrial", name: "工业铁路", geometry: "line", group: "交通路线", order: 35, osm: {railway: "rail", usage: "industrial"}},
@@ -153,7 +153,7 @@ export const BASE_CATEGORIES = [
   {id: "drain", name: "排水渠", group: "水系", geometry: "line", order: 12, osm: {waterway: "drain"}},
   {id: "ditch", name: "沟渠", group: "水系", geometry: "line", order: 12, osm: {waterway: "ditch"}},
 
-  {id: "building", name: "建筑", osm: {building: "yes"}, group: "建筑", geometry: "polygon", order: 45},
+  {id: "building", name: "建筑", osm: {building: "*"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "house", name: "独立住宅", osm: {building: "house"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "apartments", name: "公寓", osm: {building: "apartments"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "building_commercial", name: "商业建筑", osm: {building: "commercial"}, group: "建筑", geometry: "polygon", order: 45},
@@ -171,7 +171,7 @@ export const BASE_CATEGORIES = [
   {id: "building_museum", name: "博物馆", osm: {building: "museum"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "building_transportation", name: "交通建筑", osm: {building: "transportation"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "building_train_station", name: "铁路站房", osm: {building: "train_station"}, group: "建筑", geometry: "polygon", order: 48},
-  {id: "airport_terminal", name: "航站楼", osm: {aeroway: "terminal", building: "yes"}, group: "建筑", geometry: "polygon", order: 49},
+  {id: "airport_terminal", name: "航站楼", osm: {aeroway: "terminal"}, group: "建筑", geometry: "polygon", order: 49},
   {id: "building_fire_station", name: "消防站", osm: {building: "fire_station"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "building_sports_hall", name: "体育馆", osm: {building: "sports_hall"}, group: "建筑", geometry: "polygon", order: 45},
   {id: "building_parking", name: "停车楼", osm: {building: "parking"}, group: "建筑", geometry: "polygon", order: 45},

@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 
 const { createProject, addFeature } = await import('../../src/editor/model/model.js');
+const { relationAreaCategory } = await import('../../src/editor/model/relation-catalog.js');
 const {
   hitRelation,
   relationBounds,
@@ -68,6 +69,27 @@ test('multipolygon geometry stitches outer ways and assigns the inner hole', () 
   assert.match(markup, /data-relation-id="mp"/);
   assert.match(markup, /fill-rule="evenodd"/);
   assert.equal((markup.match(/M/g) || []).length, 2, 'outer ring plus one hole subpath');
+});
+
+test('multipolygon relations take their area style from relation tags', () => {
+  const { project, relation } = multipolygonFixture();
+  assert.equal(relationAreaCategory(relation), 'water');
+  const markup = relationMarkup(project, relation, { scale: 1 });
+  assert.match(markup, new RegExp(`fill="${project.styles.water.color}"`));
+  assert.match(markup, /fill-opacity="0.55"/);
+
+  relation.tags = { type: 'multipolygon', natural: 'wood' };
+  assert.equal(relationAreaCategory(relation), 'wood');
+  const wood = relationMarkup(project, relation, { scale: 1 });
+  assert.match(wood, new RegExp(`fill="${project.styles.wood.color}"`));
+});
+
+test('multipolygon relations without area tags keep the relation colour', () => {
+  const { project, relation } = multipolygonFixture();
+  relation.tags = { type: 'multipolygon' };
+  assert.equal(relationAreaCategory(relation), null);
+  const markup = relationMarkup(project, relation, { scale: 1 });
+  assert.match(markup, /fill-opacity="0.16"/);
 });
 
 test('an unclosed multipolygon is reported instead of silently filled', () => {

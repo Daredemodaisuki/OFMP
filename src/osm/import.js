@@ -1,6 +1,8 @@
-import { BASE_CATEGORIES } from '../editor/model/catalog.js';
 import { createProject, uid, validateProject } from '../editor/model/model.js';
+import { osmCategoryFor } from '../editor/model/osm-tags.js';
 import { parseOsmXml } from './format/xml-reader.js';
+
+export { osmCategoryFor };
 
 // 线性等距近似：一个纬度约 111 132 m，经度按中心纬度收缩。OSM 交换格式只
 // 需要把节点放回大致位置，真正的投影由后续同步/服务器负责。
@@ -10,44 +12,7 @@ const METERS_PER_DEGREE_LON = 111320;
 export const isOsmXml = (text) =>
   typeof text === 'string' && /<osm(?:Change)?\b/i.test(text.slice(0, 4096));
 
-const osmCategories = BASE_CATEGORIES.filter(
-  (category) => category.osm && Object.keys(category.osm).length,
-);
-
 const tagText = (value) => (value === undefined || value === null ? '' : String(value));
-
-/**
- * 用 tag 的主键匹配内置图层。存在但值不同的限定标签会否决候选，例如
- * water=sea 不能落到普通水面；缺失的限定标签只降低优先级，让 railway=rail
- * 在没有 usage 时仍能落到干线铁路。
- */
-export function osmCategoryFor(tags, geometry) {
-  const best = { id: null, score: -Infinity };
-  for (const category of osmCategories) {
-    if (category.geometry !== geometry) continue;
-    const keys = Object.keys(category.osm).filter((key) => tagText(category.osm[key]) !== '');
-    if (!keys.length) continue;
-    const primary = keys[0];
-    if (tagText(tags?.[primary]) !== tagText(category.osm[primary])) continue;
-    let matched = 0;
-    let rejected = false;
-    for (const key of keys) {
-      if (tagText(tags?.[key]) === tagText(category.osm[key])) matched++;
-      else if (tags?.[key] !== undefined) {
-        rejected = true;
-        break;
-      }
-    }
-    if (rejected || !matched) continue;
-    const score = matched - keys.length * 0.1;
-    if (score > best.score) {
-      best.id = category.id;
-      best.score = score;
-    }
-  }
-  if (best.id) return best.id;
-  return geometry === 'point' ? 'custom_point' : geometry === 'polygon' ? 'custom_polygon' : 'custom_line';
-}
 
 const structureOf = (tags) =>
   tagText(tags?.tunnel) && tagText(tags?.tunnel) !== 'no'
@@ -66,6 +31,10 @@ const isAreaWay = (tags, closed) => {
   if (tagText(tags?.area) === 'no') return false;
   if (tagText(tags?.area) === 'yes') return true;
   if (tagText(tags?.highway)) return false;
+  // JOSM 的站台 / 航站楼预设允许 closedway；闭合时应作为面，而不是普通线。
+  if (tagText(tags?.railway) === 'platform' || tagText(tags?.public_transport) === 'platform')
+    return true;
+  if (tagText(tags?.aeroway) === 'terminal') return true;
   return ['building', 'landuse', 'natural', 'leisure', 'amenity', 'waterway', 'boundary', 'place']
     .some((key) => tagText(tags?.[key]) !== '');
 };

@@ -1,3 +1,5 @@
+import { osmCategoryFor } from './osm-tags.js';
+
 /**
  * Relation type and role catalogue.
  *
@@ -70,6 +72,17 @@ export const relationTypeOf = (relation) => {
     return ADMIN_RELATION;
   return relation?.tags?.type || relation?.type || null;
 };
+
+/**
+ * MultiPolygon 关系的面积语义来自关系自身的 tag（OSM 常把 natural/landuse
+ * 放在关系上，成员 way 不带标签）。命中内置面图层时返回该图层 id，用于填充
+ * 和着色；没有明确语义时返回 null，保持关系默认样式。
+ */
+export function relationAreaCategory(relation) {
+  if (relationTypeOf(relation) !== 'multipolygon') return null;
+  const category = osmCategoryFor(relation.tags || {}, 'polygon');
+  return category === 'custom_polygon' ? null : category;
+}
 
 export function relationRolesFor(type) {
   return RELATION_ROLES[type] || null;
