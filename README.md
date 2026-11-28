@@ -9,6 +9,8 @@ OFMP 是一个离线运行的架空地图编辑器，提供平面地图、星球
 
 发行包提供 Windows x64、Linux x64 与 Android 版本。解压后运行 Windows 的 OFMP.exe 或 Linux 的 ./OFMP。Android 可直接安装 APK。首次启动使用系统首选语言，中文系统显示中文，其他语言显示英文。更改后记住所选语言。
 
+macOS 测试包分为 Apple Silicon（arm64）和 Intel（x64）。解压 ZIP 后打开 `OFMP.app`。测试包采用临时签名，尚未通过 Apple 公证。如果被系统拦截，在“系统设置 → 隐私与安全性”中对这个应用选择“仍要打开”。
+
 Windows 桌面构建运行 `build-and-package.cmd`，便携程序位于 `release/native/OFMP-win32-x64/`。Linux 下运行 ./build-and-package.sh。Android 构建需要 Android SDK、Build Tools 和 JDK，从仓库根目录运行 `powershell -ExecutionPolicy Bypass -File scripts/build/build-android.ps1`，输出为 `release/android/OFMP-debug.apk`。有多个设备时，用 `adb -s <serial> install -r release/android/OFMP-debug.apk` 选择安装目标。发行产物由构建生成，Git 忽略 `release/`。
 
 ### 开发
@@ -19,6 +21,8 @@ npm test
 ```
 
 运行时资源位于 `src/`、`assets/`、`electron/` 和 `android/`。建筑模板及预计算运行数据位于 `src/building/runtime-data/`，属于运行时资源。
+
+在 macOS 上安装 Node.js、Python 3 并运行 `npm ci` 后，执行 `sh build-and-package.sh`。也可以传入 `arm64` 或 `x64` 来指定架构。ZIP 输出到 `release/macos/`。默认使用仓库中的 WebAssembly；如果修改了 `native/`，用 `OFMP_USE_PREBUILT_GEOMETRY=0 sh build-and-package.sh` 重新编译。
 
 运行依赖外部样例的测试或样式审查前，将维护者保存的素材放回仓库根目录的 `test-fixtures/`。该目录包含地形样例和样式审查源文件，由维护者单独保管。
 
@@ -33,6 +37,8 @@ Create a planar map or planet, or open an existing `.ofmp` project. In planet mo
 
 The release provides Windows x64, Linux x64 and Android builds. Extract the desktop archive and run OFMP.exe on Windows or ./OFMP on Linux. Install the APK on Android. On first launch OFMP uses Chinese on Chinese-language systems and English otherwise. A later language choice is saved.
 
+macOS test builds are available for Apple Silicon (arm64) and Intel (x64). Extract the ZIP and open `OFMP.app`. The test builds are ad hoc signed and have not been notarized by Apple. If macOS blocks the app, use Open Anyway for this app in System Settings → Privacy & Security.
+
 On Windows, run `build-and-package.cmd` to build the portable desktop app under `release/native/OFMP-win32-x64/`. On Linux, run ./build-and-package.sh. For Android, install the Android SDK, Build Tools, and a JDK, then run `powershell -ExecutionPolicy Bypass -File scripts/build/build-android.ps1` from the repository root. The output is `release/android/OFMP-debug.apk`. If several devices are connected, use `adb -s <serial> install -r release/android/OFMP-debug.apk` to choose a target. Build outputs under `release/` are ignored by Git.
 
 ### Development
@@ -43,6 +49,8 @@ npm test
 ```
 
 Runtime resources live in `src/`, `assets/`, `electron/`, and `android/`. Building templates and precomputed runtime data live in `src/building/runtime-data/` and are required at runtime.
+
+On macOS, install Node.js and Python 3, run `npm ci`, then run `sh build-and-package.sh`. Pass `arm64` or `x64` to select an architecture. ZIP archives go to `release/macos/`. The build uses the checked-in WebAssembly by default. If you edit `native/`, rebuild it with `OFMP_USE_PREBUILT_GEOMETRY=0 sh build-and-package.sh`.
 
 Before running fixture-dependent tests or style audits, restore the separately maintained terrain samples and style reference files into `test-fixtures/` at the repository root.
 

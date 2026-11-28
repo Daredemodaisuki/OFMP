@@ -98,10 +98,9 @@ body > header {
 }
 /* Frameless desktop windows must be draggable from the whole title area.
    Interactive controls opt out so clicks and text editing keep working. */
-body.desktop-frameless > header { -webkit-app-region: drag; }
-body.desktop-frameless > header button,
-body.desktop-frameless > header input,
-body.desktop-frameless > header nav { -webkit-app-region: no-drag; }
+body:is(.desktop-frameless, .desktop-mac) > header { -webkit-app-region: drag; }
+body:is(.desktop-frameless, .desktop-mac) > header :is(button, input, nav) { -webkit-app-region: no-drag; }
+body.desktop-mac:not([data-fullscreen='true']) > header { padding-left: 88px; }
 .brand {
   display: flex;
   flex: 0 0 30px;

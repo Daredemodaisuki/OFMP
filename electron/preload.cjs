@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('desktop', {
+  platform: process.platform,
   systemLanguage: ipcRenderer.sendSync('system-language'),
   onShortcutSpace: callback => { ipcRenderer.on('shortcut-space', (_, events) => callback(events)); },
   ...(process.platform === 'win32' && {

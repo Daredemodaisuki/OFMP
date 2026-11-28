@@ -5,13 +5,19 @@ const path = require('node:path');
 // software/GPU-disabled path, which can lose its backing surface after a
 // minimize, Alt-Tab, or display change and leave the editor black.
 let win, welcomeWindow, editorRevealed = false, startupCancelled = false, planetEditCheckpoint;
+const isMac = process.platform === 'darwin';
+let quitRequested = false;
 const { installWindowsSpaceShortcuts } = require('./keyboard-routing.cjs');
 const {projectPaths,createOpenQueue}=require('./file-open.cjs');
 const externalProjects=createOpenQueue(()=>win,()=>editorRevealed);
 if(!app.requestSingleInstanceLock()){app.quit();return;}
 externalProjects.enqueue(projectPaths(process.argv,app.isPackaged));
 app.on('second-instance',(_,argv,workingDirectory)=>externalProjects.enqueue(projectPaths(argv,app.isPackaged,workingDirectory)));
-app.on('open-file',(event,file)=>{event.preventDefault();externalProjects.enqueue([file]);});
+app.on('open-file', (event, file) => {
+  event.preventDefault();
+  externalProjects.enqueue([file]);
+  if (isMac && app.isReady() && !win) void createEditorWindow();
+});
 const { createVersions } = require('./versions.cjs');
 const { installWindowChrome, EDITOR_WINDOW_WIDTH, EDITOR_TITLE_BAR } = require('./window-chrome.cjs');
 const { suppressNativeSystemMenu } = require('./windows-keyboard.cjs');
@@ -57,9 +63,10 @@ ipcMain.on('startup-status', (event, step, message, locale) => {
   welcomeWindow?.update(step, message, locale);
 });
 ipcMain.handle('startup-reveal', async event => {
-  if (event.sender !== win?.webContents || editorRevealed) return;
+  const editor = win;
+  if (event.sender !== editor?.webContents || editorRevealed) return;
   await welcomeWindow?.shown;
-  if (!win || win.isDestroyed() || editorRevealed || startupCancelled) return;
+  if (editor !== win || editor.isDestroyed() || editorRevealed || startupCancelled) return;
   editorRevealed = true;
   welcomeWindow?.dismiss();
   win.show();
@@ -79,18 +86,21 @@ ipcMain.handle('project-opened',async(event,token,metadata)=>{
   await storage.rememberOpened(identity.id,candidate.path);
   await recent.remember(candidate.path,identity.name);
 });
-app.whenReady().then(async () => {
-  nativeTheme.themeSource = 'dark';
-  Menu.setApplicationMenu(null);
-  win = new BrowserWindow({
+async function createEditorWindow() {
+  if (win && !win.isDestroyed()) return;
+  editorRevealed = false;
+  startupCancelled = false;
+  const editor = new BrowserWindow({
     width: EDITOR_WINDOW_WIDTH,
     height: 950,
     show: false,
     minWidth: 0,
     minHeight: 360,
-    frame: false,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: EDITOR_TITLE_BAR,
+    ...(isMac ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 15, y: 18 } } : {
+      frame: false,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: EDITOR_TITLE_BAR,
+    }),
     roundedCorners: true,
     icon: path.join(__dirname, '../assets/ofmp.ico'),
     backgroundColor: '#181f24',
@@ -102,14 +112,19 @@ app.whenReady().then(async () => {
       backgroundThrottling: false,
     },
   });
+  win = editor;
   // Let the asynchronous native style update finish before displaying the
   // editor, so Windows cannot steal Alt+Space for its system menu.
-  await suppressNativeSystemMenu(win).catch(() => false);
-  welcomeWindow = createWelcomeWindow(() => {
+  await suppressNativeSystemMenu(editor).catch(() => false);
+  const welcome = createWelcomeWindow(() => {
     startupCancelled = true;
-    if (!editorRevealed && !win.isDestroyed()) win.close();
+    if (!editorRevealed && !editor.isDestroyed()) editor.close();
   });
-  win.once('closed', () => welcomeWindow?.dismiss());
+  welcomeWindow = welcome;
+  await configureEditorWindow(editor, welcome);
+}
+
+async function configureEditorWindow(win, welcome) {
   const repaint = () => {
     if (win.isDestroyed()) return;
     win.webContents.invalidate?.();
@@ -129,7 +144,8 @@ app.whenReady().then(async () => {
   win.on('restore', repaint);
   let closing = false,
     allowClose = false,
-    closeTimer;
+    closeTimer,
+    readyToClose;
   win.on('close', (event) => {
     if (allowClose) return;
     event.preventDefault();
@@ -140,11 +156,11 @@ app.whenReady().then(async () => {
       allowClose = true;
       win.close();
     };
-    const onReady = async (readyEvent, canClose = true) => {
+    const onReady = readyToClose = async (readyEvent, canClose = true) => {
       if (readyEvent.sender !== win.webContents) return;
       ipcMain.removeListener('ready-close', onReady);
       clearTimeout(closeTimer);
-      if (!canClose) { closing = false; return; }
+      if (!canClose) { closing = false; quitRequested = false; return; }
       await versions.flush();
       await config.flush();
       finishClose();
@@ -157,7 +173,15 @@ app.whenReady().then(async () => {
     }, 2500);
     win.webContents.send('prepare-close');
   });
-  win.setMenuBarVisibility(false);
+  win.once('closed', () => {
+    clearTimeout(closeTimer);
+    if (readyToClose) ipcMain.removeListener('ready-close', readyToClose);
+    // Clear the window reference before dismissing the welcome window, which
+    // can itself trigger window-all-closed when startup was cancelled.
+    clearEditorWindow(win, welcome);
+    if (isMac && quitRequested) setImmediate(() => app.quit());
+  });
+  if (!isMac) win.setMenuBarVisibility(false);
   if (process.platform === 'win32') installWindowsSpaceShortcuts(win, ipcMain, globalShortcut);
   // A frameless Windows window still exposes the native system menu for
   // Alt+Space before Chromium receives the keyboard event.  That steals the
@@ -176,8 +200,32 @@ app.whenReady().then(async () => {
   require('./window-layout.cjs').installWindowLayout(win);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  win.loadFile(path.join(__dirname, '../index.html'));
+  await win.loadFile(path.join(__dirname, '../index.html'));
+}
+
+function clearEditorWindow(editor, welcome) {
+  if (win !== editor) return;
+  win = undefined;
+  welcomeWindow = undefined;
+  openCandidates.clear();
+  welcome.dismiss();
+}
+
+app.whenReady().then(() => {
+  nativeTheme.themeSource = 'dark';
+  Menu.setApplicationMenu(isMac ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'windowMenu' }]) : null);
+  return createEditorWindow();
 });
+if (isMac) {
+  app.on('activate', () => {
+    if (app.isReady() && !win && !quitRequested) void createEditorWindow();
+    else if (editorRevealed && win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+    }
+  });
+  app.on('before-quit', () => { quitRequested = true; });
+}
 ipcMain.handle('history-save', (_, payload) => versions.saveHistory(payload));
 ipcMain.handle('history-load', (_, id, lazy) => versions.loadHistory(id, lazy === true));
 ipcMain.handle('history-read', (_, id, state, knownAssets) => versions.readHistoryState(id, state, knownAssets));
@@ -216,7 +264,7 @@ ipcMain.handle('save-project', async (_, { name, data, saveAs }) => {
   return result.filePath;
 });
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') versions.flush().finally(() => app.quit());
+  if (!isMac || quitRequested) versions.flush().finally(() => app.quit());
 });
 ipcMain.handle('autosave', async (_, data) => {
   if (typeof data !== 'string') throw Error('项目数据无效');
