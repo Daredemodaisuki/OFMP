@@ -2,7 +2,7 @@ import { isTextFeature } from '../model/catalog.js';
 import { domainView } from '../domain/meta.js';
 import { renderView } from '../render/entry.js';
 import { findByOid, osmEntities, osmEntity, osmRefs } from './osm.js';
-import { nativeEntities, nativeEntity } from './native.js';
+import { nativeAssemblyKind, nativeEntities, nativeEntity } from './native.js';
 import { isOfmpRef, isOsmRef, ofmpRef, osmRef, parseRef } from './ref.js';
 
 /**
@@ -55,7 +55,7 @@ export function createEntityIndex(project) {
     } else if (isTextFeature(feature)) {
       ids.text.add(feature.id);
     }
-    if (feature.extensions?.smartRoad?.enabled) ids.assembly.add(feature.id);
+    if (nativeAssemblyKind(feature)) ids.assembly.add(feature.id);
   }
 
   for (const relation of project?.relations || []) {

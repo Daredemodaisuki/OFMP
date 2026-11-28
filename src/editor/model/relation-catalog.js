@@ -6,6 +6,41 @@
  */
 export const ADMIN_RELATION = 'administrative-boundary';
 
+/**
+ * Relation layers are presentation-only pseudo categories. They are never
+ * written to OSM and never become ordinary features, but layer visibility,
+ * locking, opacity and the style editor use the same category-shaped keys.
+ */
+export const RELATION_CATEGORIES = Object.freeze([
+  Object.freeze({ id: 'relation_multipolygon', name: '多面关系', geometry: 'polygon', group: '关系', order: 5 }),
+  Object.freeze({ id: 'relation_boundary', name: '行政边界', geometry: 'line', group: '关系', order: 6 }),
+  Object.freeze({ id: 'relation_route', name: '线路', geometry: 'line', group: '关系', order: 7 }),
+  Object.freeze({ id: 'relation_restriction', name: '转向限制', geometry: 'point', group: '关系', order: 8 }),
+  Object.freeze({ id: 'relation_public_transport', name: '站点组', geometry: 'point', group: '关系', order: 9 }),
+  Object.freeze({ id: 'relation_associatedStreet', name: '地址关联', geometry: 'line', group: '关系', order: 10 }),
+]);
+
+const CATEGORY_BY_TYPE = new Map([
+  ['multipolygon', 'relation_multipolygon'],
+  ['boundary', 'relation_boundary'],
+  [ADMIN_RELATION, 'relation_boundary'],
+  ['route', 'relation_route'],
+  ['route_master', 'relation_route'],
+  ['restriction', 'relation_restriction'],
+  ['public_transport', 'relation_public_transport'],
+  ['associatedStreet', 'relation_associatedStreet'],
+]);
+
+export const relationCategoryOf = (type) =>
+  CATEGORY_BY_TYPE.get(type) || (type ? `relation_${type}` : 'relation_boundary');
+
+export const RELATION_DEFAULT_STYLES = Object.freeze({
+  relation_multipolygon: Object.freeze({ color: '#3b7dd8' }),
+  relation_boundary: Object.freeze({ color: '#8a5a8f', dashLength: 8, dashGap: 4, widthPx: 2 }),
+  relation_route: Object.freeze({ color: '#d9480f', widthPx: 3 }),
+  relation_restriction: Object.freeze({ color: '#c92a2a', iconSizePx: 18 }),
+});
+
 export const RELATION_ROLES = Object.freeze({
   multipolygon: Object.freeze(['outer', 'inner', '']),
   boundary: Object.freeze(['outer', 'inner', 'admin_centre', 'label', 'subarea', '']),

@@ -6,6 +6,7 @@ import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
 import { installRelationPanel } from './editor/ui/relation-panel.js';
 import { hitRelation, relationBounds, relationLayerMarkup } from './editor/render/relation.js';
+import { assemblyLayerMarkup } from './editor/render/assembly.js';
 import { deleteRelation } from './editor/relation/commands.js';
 import {isAdministrativePlace,isAdministrativeBoundary,adminLevel,boundaryCategory,
   setAdminRelation,maintainAdministrativeBoundaries,primeAdministrativeTopology,remapAdministrativeSelection} from './editor/model/administrative-boundaries.js';
@@ -79,7 +80,7 @@ import { nearestPath } from './editor/geometry/nearest-path.js';
 import { openSettings } from './editor/ui/settings-session.js';
 import { renderLineStyle, renderDefaults, renderAttributes } from './editor/ui/property-panels.js';
 import { layerStyleDialog } from './editor/ui/layer-style-editor.js';
-import { applyObjectStyleEdit, recolorLayer } from './editor/model/layer-style-edit.js';
+import { applyLayerStyleEdit, applyObjectStyleEdit, recolorLayer } from './editor/model/layer-style-edit.js';
 import { objectPropertyAllowed, resolvedTextStyle, ownsObjectStyle, withStyleResolutionCache } from './editor/model/style-resolver.js';
 import {rememberColor as rememberProjectColor} from './editor/model/color-memory.js';
 import {enhancePaintColorInput} from './editor/ui/color-control.js';
@@ -2142,6 +2143,12 @@ function renderFrame() {
       scale: renderScale,
       selectedIds: selectedRelations,
       revision: contentRevision,
+      zoom: zoomLevels.layoutScale,
+    }));
+    lines.push(assemblyLayerMarkup(project, {
+      scale: renderScale,
+      selectedIds: selected,
+      zoom: zoomLevels.layoutScale,
     }));
   updateEditorOverlay(lines.join(''));
   refreshEngineeringOverlay();
@@ -4377,6 +4384,7 @@ map.addEventListener('pointerdown', (e) => {
     const relationTarget = hitRelation(project, q, {
       tolerance: 8 / scale(),
       revision: contentRevision,
+      zoom: zoomLevels.layoutScale,
     });
     if (relationTarget) {
       clickContext = null;
@@ -8385,6 +8393,11 @@ relationUI=installRelationPanel({
   setSelectedRelations:selectRelationIds,
   setSelectedFeatures:selectFeatureIds,
   zoomToRelations,
+  openRelationStyle:(categoryId)=>layerStyleDialog(project,categoryId,(values)=>{
+    const ok=edit(()=>applyLayerStyleEdit(project,categoryId,values),'编辑关系样式');
+    if(ok){invalidateScene();render();panels();}
+    return ok;
+  }),
   edit,
   notify,
   refresh:()=>{render();panels();},

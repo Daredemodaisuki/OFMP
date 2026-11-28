@@ -1,6 +1,6 @@
 import { esc } from '../render/render.js';
 import { showFloatingDialog } from './floating-dialog.js';
-import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
+import { RELATION_ROLES, relationCategoryOf, relationTypeOf } from '../model/relation-catalog.js';
 import {
   featureAsMember,
   isLegacyAdminRelation,
@@ -20,7 +20,9 @@ import {
 } from '../relation/commands.js';
 import { createEntityIndex } from '../entities/index.js';
 import { buildRelationIndex, relationCycles } from '../relation/index.js';
+import { orderMembersByConnectivity, setRestrictionSlots } from '../relation/tools.js';
 import { validateRelation } from '../relation/validate.js';
+import { relationLocked } from '../render/relation.js';
 
 const TYPE_LABELS = {
   multipolygon: '多面',
@@ -109,7 +111,8 @@ function tagsMarkup(relation, legacy) {
     ${legacy ? '' : '<button type="button" data-tag-add>添加标签</button>'}</div>`;
 }
 
-function membersMarkup(project, relation, members, legacy, type) {
+function membersMarkup(project, relation, members, legacy, type, locked = false) {
+  const readOnly = legacy || locked;
   const rows = members.map((member, index) => {
     const missing = member.type === 'relation'
       ? !(project?.relations || []).some((item) => item.id === memberId(member))
@@ -120,10 +123,10 @@ function membersMarkup(project, relation, members, legacy, type) {
       <td>${index + 1}</td>
       <td>${esc(member.type)}</td>
       <td>${esc(memberLabel(project, member))}</td>
-      <td>${legacy
+      <td>${readOnly
         ? esc(member.role || '')
         : `<select data-member-role="${index}">${roleOptions(type, member.role)}</select>`}</td>
-      <td class="relation-member-actions">${legacy ? '' : `
+      <td class="relation-member-actions">${readOnly ? '' : `
         <button type="button" data-member-up="${index}" title="上移">↑</button>
         <button type="button" data-member-down="${index}" title="下移">↓</button>
         <button type="button" data-member-remove="${index}" title="移除">×</button>`}</td>
@@ -131,10 +134,12 @@ function membersMarkup(project, relation, members, legacy, type) {
   }).join('');
   return `<div class="relation-section"><h3>成员（${members.length}）</h3>
     <div class="relation-member-toolbar">
-      ${legacy ? '' : '<button type="button" data-add-selection>添加选择</button>'}
+      ${readOnly ? '' : '<button type="button" data-add-selection>添加选择</button>'}
       <button type="button" data-select-members>选择全部成员</button>
       <button type="button" data-zoom-relation>缩放到关系</button>
-      ${legacy ? '' : '<button type="button" data-reverse-members>反转顺序</button>'}
+      ${readOnly ? '' : '<button type="button" data-reverse-members>反转顺序</button>'}
+      ${readOnly ? '' : '<button type="button" data-sort-connectivity>按连接性排序</button>'}
+      ${readOnly || type !== 'restriction' ? '' : '<button type="button" data-restriction-slots>按选择填入 from/via/to</button>'}
     </div>
     <table class="relation-members"><thead><tr>
       <th>#</th><th>类型</th><th>对象</th><th>角色</th><th></th>
@@ -158,16 +163,20 @@ function editorMarkup(project, relation) {
   if (!relation) return '<p class="relation-empty">还没有关系。选择对象后点击“新建”。</p>';
   const type = relationTypeOf(relation);
   const legacy = isLegacyAdminRelation(relation);
+  const locked = relationLocked(project, relation);
+  const readOnly = legacy || locked;
   const members = relationMembers(project, relation);
   const issues = validateRelation(project, relation);
   return `<div class="relation-editor-head">
       <span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>
-      <label>名称<input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名"></label>
-      <button type="button" data-delete-relation>删除关系</button>
+      <label>名称<input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名" ${locked ? 'disabled' : ''}></label>
+      <button type="button" data-relation-style ${locked ? 'disabled' : ''}>关系样式…</button>
+      <button type="button" data-delete-relation ${locked ? 'disabled' : ''}>删除关系</button>
     </div>
     ${legacy ? '<p class="relation-note">旧行政关系由行政工具维护，成员由地名和边界派生，不能直接编辑。</p>' : ''}
-    ${tagsMarkup(relation, legacy)}
-    ${membersMarkup(project, relation, members, legacy, type)}
+    ${locked ? '<p class="relation-note">该关系所在图层已锁定，只能查看。</p>' : ''}
+    ${tagsMarkup(relation, readOnly)}
+    ${membersMarkup(project, relation, members, legacy, type, locked)}
     <div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>
     ${parentsMarkup(project, relation)}`;
 }
@@ -265,6 +274,10 @@ export function installRelationPanel(deps) {
   };
 
   const relationOf = (id) => (project().relations || []).find((item) => item.id === id) || null;
+  const lockedNow = () => {
+    const relation = relationOf(currentId);
+    return !!relation && relationLocked(project(), relation);
+  };
 
   function paint() {
     if (!dialog) return;
@@ -331,6 +344,14 @@ export function installRelationPanel(deps) {
     if (!button) return;
     const data = button.dataset;
     const p = project();
+    const guarded = [
+      'deleteRelation', 'addSelection', 'reverseMembers', 'sortConnectivity', 'relationStyle',
+      'restrictionSlots', 'memberUp', 'memberDown', 'memberRemove', 'tagAdd', 'tagRemove',
+    ];
+    if (lockedNow() && guarded.some((key) => data[key] !== undefined)) {
+      deps.notify('该关系所在图层已锁定，只能查看');
+      return;
+    }
 
     if (data.relationNew !== undefined) {
       const type = dialog.querySelector('[data-relation-new-type]')?.value || 'multipolygon';
@@ -345,6 +366,13 @@ export function installRelationPanel(deps) {
         deps.setSelectedRelations([currentId]);
       }
       paint();
+      return;
+    }
+    if (data.relationStyle !== undefined) {
+      const relation = relationOf(currentId);
+      if (!relation) return;
+      if (!deps.openRelationStyle) return deps.notify('当前环境不支持关系样式编辑');
+      deps.openRelationStyle(relationCategoryOf(relationTypeOf(relation)));
       return;
     }
     if (data.deleteRelation !== undefined) {
@@ -371,6 +399,21 @@ export function installRelationPanel(deps) {
     }
     if (data.reverseMembers !== undefined) {
       withEdit(() => reverseMembers(p, currentId), '反转关系成员');
+      return;
+    }
+    if (data.sortConnectivity !== undefined) {
+      let report = null;
+      withEdit(() => {
+        report = orderMembersByConnectivity(p, currentId);
+      }, '按连接性排序成员');
+      if (report?.openChains)
+        deps.notify(`${report.chains} 条链，${report.openChains} 条未闭合`);
+      return;
+    }
+    if (data.restrictionSlots !== undefined) {
+      const members = deps.getSelectedFeatures().slice(0, 3).map(featureAsMember).filter(Boolean);
+      if (members.length !== 3) return deps.notify('请按 from、via、to 顺序选择三个对象');
+      withEdit(() => setRestrictionSlots(p, currentId, members), '填入转向限制成员');
       return;
     }
     if (data.memberUp !== undefined) {
@@ -409,7 +452,7 @@ export function installRelationPanel(deps) {
 
   function commitTags() {
     const relation = relationOf(currentId);
-    if (!relation || isLegacyAdminRelation(relation)) return;
+    if (!relation || isLegacyAdminRelation(relation) || lockedNow()) return;
     const tags = {};
     for (const row of dialog.querySelectorAll('.relation-tag-row')) {
       const key = row.querySelector('[data-tag-key]')?.value?.trim();
@@ -425,6 +468,7 @@ export function installRelationPanel(deps) {
     const relation = relationOf(currentId);
     if (!relation) return;
     if (event.target.matches('[data-relation-name]')) {
+      if (lockedNow()) return;
       const value = event.target.value;
       withEdit(() => {
         const live = relationOf(currentId);
@@ -433,6 +477,7 @@ export function installRelationPanel(deps) {
       return;
     }
     if (event.target.matches('[data-member-role]')) {
+      if (lockedNow()) return;
       const index = Number(event.target.dataset.memberRole);
       withEdit(() => changeMemberRole(p, currentId, index, event.target.value), '修改成员角色');
       return;
@@ -448,6 +493,7 @@ export function installRelationPanel(deps) {
     if (!relation) return false;
     const type = relationTypeOf(relation);
     const legacy = isLegacyAdminRelation(relation);
+    const locked = relationLocked(p, relation);
     const members = relationMembers(p, relation);
     const issues = validateRelation(p, relation);
     container.innerHTML = `<div class="relation-inspector">
@@ -455,12 +501,12 @@ export function installRelationPanel(deps) {
         <span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>
         <strong>${esc(relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type))}</strong>
       </div>
-      <p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}</p>
+      <p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}${locked ? ' · 已锁定' : ''}</p>
       <div class="relation-inspector-actions">
         <button type="button" data-inspector-edit>编辑关系…</button>
         <button type="button" data-inspector-members>选择成员</button>
         <button type="button" data-inspector-zoom>缩放到关系</button>
-        <button type="button" data-inspector-delete>删除</button>
+        <button type="button" data-inspector-delete ${locked ? 'disabled' : ''}>删除</button>
       </div>
       <div class="relation-section"><h3>成员</h3>
         <ul class="relation-issues">${members.map((member) =>
@@ -473,6 +519,7 @@ export function installRelationPanel(deps) {
       deps.setSelectedFeatures(memberFeatureIds(p, members));
     container.querySelector('[data-inspector-zoom]').onclick = () => deps.zoomToRelations([relation.id]);
     container.querySelector('[data-inspector-delete]').onclick = () => {
+      if (locked) return deps.notify('该关系所在图层已锁定，只能查看');
       deps.edit(() => deleteRelation(p, relation.id), '删除关系');
       deps.setSelectedRelations([]);
       deps.refresh();

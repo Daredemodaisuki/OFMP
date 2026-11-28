@@ -1,4 +1,5 @@
 import { isTextFeature } from './catalog.js';
+import { nativeAssemblyRecords } from '../entities/native.js';
 import { propertyDisposition } from './properties.js';
 import { relationMembers } from './relation-model.js';
 
@@ -127,6 +128,7 @@ export function toLayeredProject(project) {
       references: clone(project.references || []),
     },
   };
+  const nativeAssemblies = nativeAssemblyRecords(project);
 
   // One OSM node carries exactly one point feature's tags. Ways may share a
   // node, but a second point feature on the same node is not representable.
@@ -196,7 +198,9 @@ export function toLayeredProject(project) {
       ...(feature.structure && !['ground', 'bridge', 'tunnel'].includes(feature.structure)
         ? { structure: feature.structure }
         : {}),
-      spans: clone(feature.spans || []),
+      spans: nativeAssemblies[feature.id]?.kind === 'line'
+        ? []
+        : clone(feature.spans || []),
       routeMembers: clone(feature.routeMembers || []),
     };
 
@@ -219,20 +223,12 @@ export function toLayeredProject(project) {
     }
 
     if (feature.extensions?.smartRoad?.enabled) {
-      const members = (project.features || [])
-        .filter((part) => part.extensions?.smartPart?.parent === feature.id)
-        .map((part) => ({
-          role: part.extensions.smartPart.role || 'member',
-          ref: part.geometry === 'point' ? ref('node', part.nodes?.[0]) : ref('way', part.id),
-          refKind: part.geometry === 'point' ? 'node' : 'way',
-          id: part.id,
-        }));
       const { smartRoad, smartFill, ...restExtensions } = feature.extensions || {};
-      entities.ofmp.assemblies[feature.id] = {
+      entities.ofmp.assemblies[feature.id] = nativeAssemblies[feature.id] || {
         id: feature.id,
         kind: 'roadAssembly',
         axis: { nodes: [...(feature.nodes || [])] },
-        members,
+        members: [],
         parameters: clone(smartRoad) || {},
         generator: clone(smartFill) || null,
         exportPolicy: 'flatten',
@@ -280,6 +276,12 @@ export function toLayeredProject(project) {
       render.entities[ref('way', feature.id)] = renderEntry(feature);
     }
   }
+
+  // OSM-backed assemblies (line spans, platforms, turnouts, building groups,
+  // scatter) share their id with the way/node they control. They add domain
+  // parameters without creating a second feature on load.
+  for (const [id, record] of Object.entries(nativeAssemblies))
+    if (!entities.ofmp.assemblies[id]) entities.ofmp.assemblies[id] = record;
 
   for (const relation of project.relations || []) {
     entities.osm.relations[relation.id] = {
@@ -437,6 +439,17 @@ export function flattenLayeredProject(data) {
   }
 
   for (const [id, assembly] of Object.entries(data.entities?.ofmp?.assemblies || {})) {
+    // A line/platform/turnout/building/scatter assembly is a domain mirror of an
+    // OSM entity that is already restored from `entities.osm`. Only the
+    // road centreline assembly owns a separate native feature.
+    const kind = assembly.kind || 'roadAssembly';
+    if (kind !== 'roadAssembly') {
+      if (kind === 'line') {
+        const target = features.find((feature) => feature.id === id);
+        if (target) target.spans = clone(assembly.parameters?.spans || []);
+      }
+      continue;
+    }
     const meta = domain.ofmpMeta?.[nativeRef('assembly', id)] || {};
     const style = styleOf(nativeRef('assembly', id));
     add({

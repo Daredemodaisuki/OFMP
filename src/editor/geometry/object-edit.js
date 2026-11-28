@@ -19,6 +19,7 @@ import { drawingRoadProfile, roadProfile, smartRoadAllowed } from '../../smart-r
 import { connectSmartRoadCrossings } from '../../smart-roads/model/smart-topology.js';
 import { nextDrivingSide } from '../model/driving-side.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
+import { pasteRelations, relationsForCopy } from '../relation/commands.js';
 
 const widthKeys = new Set(['widthM', 'widthPx', 'screenFloorPx', 'innerWidthRatio', 'secondaryWidthRatio']);
 
@@ -242,7 +243,7 @@ export function copyObjects(p, ids) {
     ...copySmartRelationships(p, members),
     features,
     nodes,
-    relations: structuredClone(p.relations.filter((r) => selected.has(r.a) && selected.has(r.b))),
+    relations: relationsForCopy(p, members),
     lineOverlaps: structuredClone(
       (p.extensions.lineOverlaps || []).filter((r) => selected.has(r.above) && selected.has(r.below)),
     ),
@@ -329,14 +330,7 @@ export function pasteObjects(p, clip, offset, { target = null } = {}) {
     if (features.has(r.above) && features.has(r.below))
       p.extensions.lineOverlaps.push({ ...r, above: features.get(r.above), below: features.get(r.below) });
   }
-  for (const r of structuredClone(clip.relations || []))
-    p.relations.push({
-      ...r,
-      id: uid(),
-      a: features.get(r.a),
-      b: features.get(r.b),
-      ...(r.anchor ? {anchor: { x: r.anchor.x + offset.x, y: r.anchor.y + offset.y }} : {}),
-    });
+  pasteRelations(p, clip.relations, { featureIds: features, nodeIds: nodes, offset });
   if (target === null) return inserted;
   const explicit = Array.isArray(clip.selection)
     ? new Set(clip.selection.map((id) => features.get(id)))
