@@ -4,6 +4,7 @@ import { allNodes, ringPoints, clearUnusedNodes } from './rings.js';
 import { uid } from '../model/model.js';
 import { validArea } from './topology.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
+import { pruneAdministrativeRelations } from '../model/administrative-semantics.js';
 const clip = globalThis.polygonClipping;
 export const areaGeometry = (p, f) => ringPoints(p, f).map((r) => r.map((q) => [q.x, q.y]));
 
@@ -87,7 +88,7 @@ export function applyAreaParts(p, parts, { keepOriginals = false, sourceIds = pa
   const removed = new Set(keepOriginals ? [] : sourceIds);
   p.features = p.features.filter((f) => !removed.has(f.id));
   const inserted = addFeatures(p, copies);
-  p.relations = p.relations.filter((r) => !removed.has(r.a) && !removed.has(r.b));
+  p.relations = pruneAdministrativeRelations(p, removed);
   clearUnusedNodes(p);
   return inserted;
 }
@@ -107,7 +108,7 @@ export function applyAreaResult(p, ids, result, { keepOriginals = false, preserv
   // Related metadata on the principal object survives; consumed geometry does not.
   p.features = p.features.filter((f) => !removed.has(f.id));
   const inserted = addFeatures(p, copies);
-  p.relations = p.relations.filter((r) => !removed.has(r.a) && !removed.has(r.b));
+  p.relations = pruneAdministrativeRelations(p, removed);
   clearUnusedNodes(p);
   return inserted;
 }

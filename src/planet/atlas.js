@@ -1,5 +1,6 @@
 import { createProject, uid } from "../editor/model/model.js";
-import {ADMIN_RELATION} from '../editor/model/administrative-semantics.js';
+import {administrativeBoundaryIds,administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
+import {memberId} from '../editor/model/relation-model.js';
 import {mergeProjectLayers} from '../editor/model/project-layers.js';
 import {withProjectCatalog} from '../editor/model/project-catalog.js';
 import {copyEngineering} from '../editor/model/engineering-storage.js';
@@ -733,10 +734,20 @@ export function planetWindow(
   // when the place itself is outside the visible window. Only administrative
   // cohorts are added; ordinary data retains the spatial query above.
   const initial=new Set(ids);
-  const administrativePlaces=new Set((project.relations||[]).filter(r=>r.type===ADMIN_RELATION &&
-    (initial.has(r.a)||initial.has(r.b))).map(r=>r.a));
-  for(const r of project.relations||[])if(r.type===ADMIN_RELATION && administrativePlaces.has(r.a)) {
-    administrativeContext.add(r.a);administrativeContext.add(r.b);
+  const administrativePlaces=new Set();
+  for(const r of project.relations||[]){
+    if(!isAdministrativeRelation(r))continue;
+    const placeId=administrativePlaceId(r);
+    if(!placeId)continue;
+    if(initial.has(placeId)||administrativeBoundaryIds(r).some(id=>initial.has(id)))
+      administrativePlaces.add(placeId);
+  }
+  for(const r of project.relations||[]){
+    if(!isAdministrativeRelation(r))continue;
+    const placeId=administrativePlaceId(r);
+    if(!administrativePlaces.has(placeId))continue;
+    administrativeContext.add(placeId);
+    for(const id of administrativeBoundaryIds(r))administrativeContext.add(id);
   }
   for(const id of administrativeContext)ids.add(id);
   const featureIds = new Set();
@@ -1260,14 +1271,27 @@ function replaceProjectArea(project, edited, box, preparedOld = null) {
     // Relations wholly available in the local editor are authoritative there.
     // A relation to an external feature survives with its edited endpoint
     // remapped, rather than being silently lost on a small-area writeback.
-    const internal=project.relations.filter(r=>r.type===ADMIN_RELATION && !originalRelations.includes(r));
+    const internal=project.relations.filter(r=>isAdministrativeRelation(r) && !originalRelations.includes(r));
+    const available=new Set([...project.features.map(f=>f.id),...Object.keys(atlas.features)]);
+    const availableNodes=new Set([...Object.keys(project.nodes),...Object.keys(atlas.nodes)]);
     project.relations=[...originalRelations.flatMap(r=>{
-      if(r.type!==ADMIN_RELATION)return [r];
-      const a=affectedIds.has(r.a),b=affectedIds.has(r.b);
-      if(a&&b)return [];
-      if(!a&&!b)return [r];
-      const mapped=imported.featureIds.get(a?r.a:r.b);
-      return mapped?[{...r,[a?'a':'b']:mapped}]:[];
+      if(!isAdministrativeRelation(r))return [r];
+      if(isLegacyAdministrativeRelation(r)){
+        const a=affectedIds.has(r.a),b=affectedIds.has(r.b);
+        if(a&&b)return [];
+        if(!a&&!b)return [r];
+        const mapped=imported.featureIds.get(a?r.a:r.b);
+        return mapped?[{...r,[a?'a':'b']:mapped}]:[];
+      }
+      const placeId=administrativePlaceId(r);
+      if(!placeId)return [r];
+      // 地名在窗口内被替换时，以本地编辑结果为准；否则保留全局关系，
+      // 只清理已经不再存在的成员。
+      if(affectedIds.has(placeId))return [];
+      const members=(r.members||[]).filter(member=>member.type==='relation'||
+        (member.type==='node'?availableNodes.has(memberId(member)):available.has(memberId(member))));
+      if(!members.length)return [];
+      return members.length===r.members.length?[r]:[{...r,members}];
     }),...internal];
     const importedReferences = project.references,
       tempToCanonical = new Map(),

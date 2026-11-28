@@ -1,6 +1,6 @@
 import { remapPlatformTrackNode, splitPlatformTrack } from '../model/platforms.js';
 import { nodeWindow } from './node-window.js';
-import { inheritAdministrativeRelations,isAdministrativeBoundary } from '../model/administrative-semantics.js';
+import { inheritAdministrativeRelations,isAdministrativeBoundary,remapAdministrativeBoundaryMember } from '../model/administrative-semantics.js';
 import { rings, allNodes } from './rings.js';
 import { materializeSVG } from '../import/svg-source.js';
 import { detachNode, remapNodes, splitSpans } from './bridges.js';
@@ -363,10 +363,12 @@ export function mergeLines(p, a, b) {
   a.properties = x.properties;
   a.spans = [...(x.spans || []), ...(y.spans || [])];
   for (const f of p.features) remapNodes(f, new Map([[discarded, joint]]));
-  for (const r of p.relations) {
-    if (r.a === b.id) r.a = a.id;
-    if (r.b === b.id) r.b = a.id;
-  }
+  for (const r of p.relations)
+    if (r.type === 'crossing') {
+      if (r.a === b.id) r.a = a.id;
+      if (r.b === b.id) r.b = a.id;
+    }
+  remapAdministrativeBoundaryMember(p, b.id, a.id);
   suppressSmartMember(p, b);
   p.features = p.features.filter((f) => f !== b);
   return a;

@@ -7,6 +7,11 @@ import { booleanPreview, xorParts, applyAreaResult, applyAreaParts, holePreview 
 import { simplifyPreview, applySimplification } from '../geometry/simplify.js';
 import { smoothPreview, applySmoothing } from '../geometry/smooth-line.js';
 import { allNodes, ringPoints, clearUnusedNodes } from '../geometry/rings.js';
+import {
+  administrativeBoundaryIds,
+  administrativePlaceId,
+  isAdministrativeRelation,
+} from '../model/administrative-semantics.js';
 import { materializeSVG } from '../import/svg-source.js';
 import { showForm } from './editor-ui.js';
 import { esc } from '../render/render.js';
@@ -108,9 +113,14 @@ export function installAdvanced(api) {
   let checkedProject = null, issueState = new Map(), focusedIssue = null;
   function issueContext(project, issue) {
     const ids = new Set(issue.features);
+    const relatedIds = (relation) => [
+      administrativePlaceId(relation),
+      ...administrativeBoundaryIds(relation),
+    ].filter(Boolean);
     const relations = issue.code.startsWith('admin-')
-      ? project.relations.filter((r) => ids.has(r.a) || ids.has(r.b)) : [];
-    for (const r of relations) { ids.add(r.a); ids.add(r.b); }
+      ? project.relations.filter((r) => isAdministrativeRelation(r) &&
+          relatedIds(r).some((id) => ids.has(id))) : [];
+    for (const r of relations) for (const id of relatedIds(r)) ids.add(id);
     const features = [...ids].map((id) => api.getFeature?.(id) ??
       project.features.find((feature) => feature.id === id)).filter(Boolean);
     const nodes = Object.fromEntries(features.flatMap(allNodes).map((id) => [id, project.nodes[id]]));

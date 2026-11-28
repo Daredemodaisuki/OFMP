@@ -1,6 +1,14 @@
 import { rememberEndTarget,incomingEndTargetRoads } from '../../smart-roads/geometry/end-target.js';
 import {reflowSmartRoadMembers}from '../../smart-roads/model/member-reflow.js';
-import { ADMIN_RELATION, boundaryCategory, isAdministrativeBoundary } from './administrative-semantics.js';
+import {
+  administrativeBoundaryIds,
+  administrativePlaceId,
+  boundaryCategory,
+  isAdministrativeBoundary,
+  isAdministrativeRelation,
+  isLegacyAdministrativeRelation,
+  migrateAdministrativeRelations,
+} from './administrative-semantics.js';
 import { lockNewRailway } from './railway-lock.js';
 import {ensureAdministrativeTextStyle} from './administrative-style.js';
 import { planetParameters, planetExtent } from '../../planet/coordinates.js';
@@ -136,6 +144,9 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   }
   if (!p.nodes || !Array.isArray(p.features) || !Array.isArray(p.references) || !Array.isArray(p.relations))
     throw Error('项目结构不完整');
+  // 旧文件的 `{a,b}` 行政关系在读取时统一成标准 boundary 关系，之后行政
+  // 工具、渲染与导出都只读成员，不再写 a/b。
+  migrateAdministrativeRelations(p);
   materializeWorkspaceRoadMetrics(p);
   if (
     !['local', 'planet'].includes(p.coordinateSystem?.type) ||
@@ -567,12 +578,15 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   restoreSmartTrafficSides(p);
   repairOrphanSmartBindings(p);
   normalizeSmartMemberGaps(p);
-  if(p.relations.some(r=>r.type==='administrative-boundary')) {
-    const administrativeById=new Map(p.features.map(f=>[f.id,f]));
-    for(const r of p.relations)if(r.type==='administrative-boundary') {
-      const f=administrativeById.get(r.b)||p.extensions?.planetAtlas?.features?.[r.b];
-      if(f)ensureAdministrativeTextStyle(p,f.category);
-    }
+  if (p.relations.some((r) => isAdministrativeRelation(r))) {
+    const administrativeById = new Map([...p.features, ...Object.values(p.extensions?.planetAtlas?.features || {})]
+      .map((f) => [f.id, f]));
+    for (const relation of p.relations)
+      if (isAdministrativeRelation(relation))
+        for (const id of administrativeBoundaryIds(relation)) {
+          const f = administrativeById.get(id);
+          if (f) ensureAdministrativeTextStyle(p, f.category);
+        }
   }
   normalizeProjectLineStyles(p);
   initializeObjectPaint(p);
@@ -843,8 +857,19 @@ export function removeFeatures(p, ids) {
   }
   const removedMembers = new Set([...removed, ...detachedNodes]);
   p.relations = p.relations.flatMap((relation) => {
-    if (relation.type === 'crossing' || relation.type === ADMIN_RELATION)
+    if (relation.type === 'crossing')
       return !removed.has(relation.a) && !removed.has(relation.b) ? [relation] : [];
+    if (isAdministrativeRelation(relation)) {
+      if (isLegacyAdministrativeRelation(relation))
+        return !removed.has(relation.a) && !removed.has(relation.b) ? [relation] : [];
+      // 地名被删除时整条行政关系一起删除；只删边界线时只移除对应成员。
+      const placeId = administrativePlaceId(relation);
+      if (placeId && removed.has(placeId)) return [];
+      const members = (relation.members || []).filter((member) =>
+        !removedMembers.has(member.ref) && !removedMembers.has(memberId(member)));
+      if (!members.some((member) => member.type === 'way')) return [];
+      return members.length === relation.members?.length ? [relation] : [{ ...relation, members }];
+    }
     if (!Array.isArray(relation.members) || !relation.members.length) return [relation];
     const members = relation.members.filter((member) =>
       !removedMembers.has(member.ref) && !removedMembers.has(memberId(member)));

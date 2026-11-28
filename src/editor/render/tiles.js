@@ -1,5 +1,5 @@
 import { FeatureSpatialIndex } from '../geometry/spatial-index.js';
-import {ADMIN_RELATION,isAdministrativeBoundary,administrativeLabelIndex,boundaryLabelGroups} from '../model/administrative-boundaries.js';
+import {isAdministrativeBoundary,isAdministrativeRelation,administrativeBoundaryIds,administrativeLabelIndex,boundaryLabelGroups} from '../model/administrative-boundaries.js';
 import { roadWidth } from './road-width.js';
 import { drivingSide } from '../model/driving-side.js';
 import {featureOpacity}from'../model/layer-opacity.js';
@@ -98,7 +98,7 @@ export const labelVisibleAtZoom = (p, feature, zoom, scale = 2 ** zoom / 156543.
     if (ref?.enabled && zoom >= (ref.minZoom ?? 0) && zoom <= (ref.maxZoom ?? 24)) return true;
   }
   const boundaryName=isAdministrativeBoundary(feature,p) && resolvedTextStyle(p,feature,zoom).boundaryNames &&
-    p.relations.some(r=>r.type===ADMIN_RELATION && r.b===feature.id);
+    p.relations.some(r=>isAdministrativeRelation(r) && administrativeBoundaryIds(r).includes(feature.id));
   if (!labelText(feature, zoom) && !boundaryName) return false;
   const options = resolvedTextStyle(p, feature, zoom),
     priority = options.priority ?? defaultPriority(feature, p),
@@ -332,7 +332,7 @@ export function arrowLayout(
 export function labelLayout(p, features, scale, viewport = null, revision = null) {
   let waterLabels;
   const administrativeSource=p.viewportSource||p;
-  const administrativeIndex=administrativeSource.relations.some(r=>r.type===ADMIN_RELATION)
+  const administrativeIndex=administrativeSource.relations.some(r=>isAdministrativeRelation(r))
     ? administrativeLabelIndex(administrativeSource) : null;
   const makeCollisionIndex = () => {
     const index = new DynamicBoundsIndex(128 / scale);

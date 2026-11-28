@@ -3,6 +3,7 @@ import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
 import { memberId, memberKey, relationMembers } from '../model/relation-model.js';
 import { buildRelationIndex, relationCycles } from './index.js';
 import { relationConnectivity } from './tools.js';
+import { duplicateRelationIds, relationTopologyIssues } from './topology.js';
 
 const issue = (severity, code, message, extra = {}) => ({ severity, code, message, ...extra });
 
@@ -79,6 +80,8 @@ export function validateRelation(project, relation, { index, entityIndex, cycles
   if (foundCycles.some((cycle) => cycle.includes(relation.id)))
     issues.push(issue('error', 'relation-cycle', '关系成员形成环'));
 
+  issues.push(...relationTopologyIssues(project, relation, { members, type }));
+
   return issues;
 }
 
@@ -86,12 +89,15 @@ export function validateRelations(project) {
   const index = buildRelationIndex(project);
   const entityIndex = createEntityIndex(project);
   const cycles = relationCycles(project, index);
+  const duplicates = duplicateRelationIds(project);
   const byId = new Map();
   const issues = [];
   for (const relation of project?.relations || []) {
     if (!relation?.id) continue;
     if (byId.has(relation.id)) issues.push({ relationId: relation.id, ...issue('error', 'duplicate-relation-id', '关系 id 重复') });
     byId.set(relation.id, relation);
+    if (duplicates.has(relation.id))
+      issues.push({ relationId: relation.id, ...issue('warning', 'duplicate-relation', '存在完全相同的关系') });
     for (const item of validateRelation(project, relation, { index, entityIndex, cycles }))
       issues.push({ relationId: relation.id, ...item });
   }

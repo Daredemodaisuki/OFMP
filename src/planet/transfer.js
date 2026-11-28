@@ -8,7 +8,8 @@ import { REFERENCE_GROUP, referenceLayerKey, referenceGroupKey, referenceVisible
 import { layerOpacity } from '../editor/model/layer-opacity.js';
 import {mergeProjectLayers} from '../editor/model/project-layers.js';
 import {copyEngineering,importEngineering} from '../editor/model/engineering-storage.js';
-import {ADMIN_RELATION} from '../editor/model/administrative-semantics.js';
+import {administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
+import {memberId} from '../editor/model/relation-model.js';
 import {cropAffineReference} from './svg-reference-crop.js';
 import { lockNewRailway } from '../editor/model/railway-lock.js';
 import { importScatterCoverage, localScatterCoverage } from './scatter-coverage.js';
@@ -408,10 +409,29 @@ export function importMap(target, source, box, wrap = true, {
   layers.locked = [...locked];
   importEngineering(source,target,box,featureIds,stableIds);
   transferPlatformLayout(source,target,featureIds,nodeIds,box);
-  for(const relation of source.relations.filter(r=>r.type===ADMIN_RELATION))
-    if(featureIds.has(relation.a) && featureIds.has(relation.b))target.relations.push({
-      ...structuredClone(relation),id:stableIds ? relation.id : uid(),a:featureIds.get(relation.a),b:featureIds.get(relation.b),
+  for(const relation of source.relations.filter(r=>isAdministrativeRelation(r))){
+    if(isLegacyAdministrativeRelation(relation)){
+      if(featureIds.has(relation.a) && featureIds.has(relation.b))target.relations.push({
+        ...structuredClone(relation),id:stableIds ? relation.id : uid(),a:featureIds.get(relation.a),b:featureIds.get(relation.b),
+      });
+      continue;
+    }
+    const members=[];
+    let complete=true;
+    for(const member of relation.members||[]){
+      const next=member.type==='node'?nodeIds.get(memberId(member))
+        :member.type==='way'?featureIds.get(memberId(member)):null;
+      if(!next){complete=false;break;}
+      members.push({...member,ref:next});
+    }
+    if(!complete||!members.length)continue;
+    const placeId=administrativePlaceId(relation),mappedPlace=placeId?featureIds.get(placeId):null;
+    target.relations.push({
+      ...structuredClone(relation),id:stableIds ? relation.id : uid(),members,
+      ...(mappedPlace?{extensions:{...(structuredClone(relation.extensions)||{}),
+        administrative:{...(relation.extensions?.administrative||{}),placeId:mappedPlace}}}:{}),
     });
+  }
   return {featureIds,nodeIds,refIds};
 }
 export function polarSelectionPolygon(a, b, planet, samples = 48) {
@@ -770,9 +790,33 @@ export function cropMap(source, box) {
       if (parent) part.parent = parent.id;
     }
   }
-  for(const relation of source.relations.filter(r=>r.type===ADMIN_RELATION))
-    for(const a of derived.get(relation.a)||[])for(const b of derived.get(relation.b)||[])
-      target.relations.push({...structuredClone(relation),id:a.id===relation.a&&b.id===relation.b?relation.id:uid(),a:a.id,b:b.id});
+  for(const relation of source.relations.filter(r=>isAdministrativeRelation(r))){
+    if(isLegacyAdministrativeRelation(relation)){
+      for(const a of derived.get(relation.a)||[])for(const b of derived.get(relation.b)||[])
+        target.relations.push({...structuredClone(relation),id:a.id===relation.a&&b.id===relation.b?relation.id:uid(),a:a.id,b:b.id});
+      continue;
+    }
+    const placeId=administrativePlaceId(relation),place=(derived.get(placeId)||[])[0],members=[];
+    let complete=true;
+    for(const member of relation.members||[]){
+      const id=memberId(member);
+      if(member.type==='node'){
+        // 标签节点跟随被裁出的地名片段。
+        if(!place?.nodes?.[0]){complete=false;break;}
+        members.push({...member,ref:place.nodes[0]});
+      }else if(member.type==='way'){
+        const parts=derived.get(id)||[];
+        if(!parts.length){complete=false;break;}
+        for(const part of parts)members.push({...member,ref:part.id});
+      }else{complete=false;break;}
+    }
+    if(!complete||!members.length)continue;
+    target.relations.push({
+      ...structuredClone(relation),id:place&&place.id===placeId?relation.id:uid(),members,
+      ...(place?{extensions:{...(structuredClone(relation.extensions)||{}),
+        administrative:{...(relation.extensions?.administrative||{}),placeId:place.id}}}:{}),
+    });
+  }
   target.extensions.lineOverlaps = (source.extensions.lineOverlaps || []).flatMap(relation =>
     (derived.get(relation.above) || []).flatMap(above =>
       (derived.get(relation.below) || []).map(below => ({ ...relation, above: above.id, below: below.id }))));

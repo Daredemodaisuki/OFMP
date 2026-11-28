@@ -76,8 +76,12 @@ test('legacy administrative relation persists a derived member mirror', () => {
 
   const restored = validateProject(data);
   const relation = restored.relations.find((item) => item.id === 'legacy-admin');
-  assert.equal(relation.a, place.id);
-  assert.equal(relation.b, boundary.id);
+  // 读取旧文件时会迁移为每个地名一条标准 boundary 关系，a/b 不再写出。
+  assert.equal(relation.type, 'boundary');
+  assert.equal(relation.tags.boundary, 'administrative');
+  assert.equal(relation.extensions.administrative.placeId, place.id);
+  assert.equal(relation.a, undefined);
+  assert.equal(relation.b, undefined);
   assert.deepEqual(relation.members, written.members);
 });
 
@@ -189,8 +193,10 @@ test('opening a flat v5 project yields runtime relations with the member mirror'
     { type: 'node', ref: place.nodes[0], role: 'label' },
     { type: 'way', ref: boundary.id, role: 'outer' },
   ]);
-  assert.equal(relation.a, place.id);
-  assert.equal(relation.b, boundary.id);
+  assert.equal(relation.type, 'boundary');
+  assert.equal(relation.extensions.administrative.placeId, place.id);
+  assert.equal(relation.a, undefined);
+  assert.equal(relation.b, undefined);
 });
 
 function connectivityFixture() {

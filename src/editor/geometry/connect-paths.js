@@ -5,6 +5,7 @@ import { remapNodes } from './bridges.js';
 import { reverseDirection } from '../model/properties.js';
 import { smartMemberParts, joinSmartMemberBindings } from '../../smart-roads/model/smart-member.js';
 import { reverseSmartMember } from '../../smart-roads/model/member-reflow.js';
+import { remapAdministrativeBoundaryMember } from '../model/administrative-semantics.js';
 
 export function reverseForJoin(feature) {
   reverseDirection(feature);
@@ -150,10 +151,14 @@ export function connectPaths(project, first, second, nodeA, nodeB, options = {})
   first.spans = [...(first.spans || []), ...(second.spans || [])];
   if (first.geometry === 'line') mergeJoinedStructureSpans(first);
   project.relations = project.relations.filter((relation) => {
-    if (relation.a === second.id) relation.a = first.id;
-    if (relation.b === second.id) relation.b = first.id;
-    return relation.type !== 'crossing' || relation.a !== relation.b;
+    if (relation.type === 'crossing') {
+      if (relation.a === second.id) relation.a = first.id;
+      if (relation.b === second.id) relation.b = first.id;
+      return relation.a !== relation.b;
+    }
+    return true;
   });
+  remapAdministrativeBoundaryMember(project, second.id, first.id);
   joinSmartMemberBindings(first, bindings);
   project.features = project.features.filter((feature) => feature !== second);
   joinPlatformTracks(project, first, stationJoin, reversedA, reversedB, coincident ? { kept: nodeA, removed: nodeB } : null);

@@ -215,6 +215,13 @@ export function pasteRelations(
     if (Array.isArray(relation.members)) next.members = relation.members.map(remapMember).filter(Boolean);
     if (relation.a !== undefined) next.a = featureIds.get(relation.a);
     if (relation.b !== undefined) next.b = featureIds.get(relation.b);
+    // 行政关系的地名关联也指向被粘贴出的新对象。
+    const placeId = next.extensions?.administrative?.placeId;
+    if (placeId) {
+      const mapped = featureIds.get(placeId);
+      if (mapped) next.extensions.administrative.placeId = mapped;
+      else delete next.extensions.administrative.placeId;
+    }
     if (next.anchor && offset)
       next.anchor = { x: next.anchor.x + offset.x, y: next.anchor.y + offset.y };
     project.relations.push(next);
