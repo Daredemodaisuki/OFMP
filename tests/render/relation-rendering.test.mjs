@@ -8,6 +8,7 @@ const { relationAreaCategory } = await import('../../src/editor/model/relation-c
 const {
   hitRelation,
   relationBounds,
+  relationCandidatesAt,
   relationGeometry,
   relationLayerMarkup,
   relationMarkup,
@@ -109,7 +110,7 @@ test('an unclosed multipolygon is reported instead of silently filled', () => {
   assert.match(relationMarkup(project, project.relations[0], { scale: 1 }), /polyline/);
 });
 
-test('boundary relations render dashed member ways and their label node', () => {
+test('boundary relations expose member geometry but contribute no paint', () => {
   const project = createProject();
   putNodes(project, [['a', 0, 0], ['b', 10, 0], ['c', 10, 10]]);
   const way = line(project, ['a', 'b', 'c'], 'boundary_local');
@@ -128,14 +129,11 @@ test('boundary relations render dashed member ways and their label node', () => 
   assert.deepEqual(geometry.paths[0].nodes, ['a', 'b', 'c']);
   assert.equal(geometry.points[0].role, 'label');
 
-  const markup = relationMarkup(project, project.relations[0], { scale: 1 });
-  assert.match(markup, /polyline/);
-  assert.match(markup, /stroke-dasharray/);
-  assert.match(markup, /<circle[^>]*cx="2"/);
-  assert.match(markup, />青屿市<\/text>/);
+  // The node/way features own the visible paint; the relation must stay empty.
+  assert.equal(relationMarkup(project, project.relations[0], { scale: 1 }), '');
 });
 
-test('legacy administrative relations render through their derived members', () => {
+test('legacy administrative relations keep derived members but draw nothing', () => {
   const project = createProject();
   const place = addFeature(project, 'custom_text', [{ x: 1, y: 1 }], { name: '地名' });
   const boundary = addFeature(project, 'boundary_local', [
@@ -152,7 +150,7 @@ test('legacy administrative relations render through their derived members', () 
   assert.equal(geometry.kind, 'path');
   assert.equal(geometry.paths.length, 1);
   assert.equal(geometry.points.length, 1);
-  assert.match(relationMarkup(project, project.relations[0], { scale: 1 }), /data-relation-id="legacy"/);
+  assert.equal(relationMarkup(project, project.relations[0], { scale: 1 }), '');
 });
 
 test('route order and restriction via markers follow member roles', () => {
@@ -260,4 +258,38 @@ test('relation style ranges and pseudo-category styles resolve at zoom', () => {
   relation.style = { color: '#654321', widthPx: 9 };
   assert.match(relationMarkup(project, relation, { scale: 1, zoom: 14 }), /stroke="#654321"/);
   assert.match(relationMarkup(project, relation, { scale: 1, zoom: 14 }), /stroke-width="9"/);
+});
+
+test('relation candidates order containing multipolygons by area, then nearby types by distance', () => {
+  const project = createProject();
+  putNodes(project, [
+    ['s1', 0, 0], ['s2', 10, 0], ['s3', 10, 10], ['s4', 0, 10],
+    ['l1', -10, -10], ['l2', 20, -10], ['l3', 20, 20], ['l4', -10, 20],
+  ]);
+  const small = line(project, ['s1', 's2', 's3', 's4', 's1']);
+  const large = line(project, ['l1', 'l2', 'l3', 'l4', 'l1']);
+  project.relations.push(
+    { id: 'large', tags: { type: 'multipolygon' }, members: [{ type: 'way', ref: large.id, role: 'outer' }] },
+    { id: 'small', tags: { type: 'multipolygon' }, members: [{ type: 'way', ref: small.id, role: 'outer' }] },
+    { id: 'route', tags: { type: 'route', route: 'bus' }, members: [{ type: 'way', ref: small.id, role: '' }] },
+    { id: 'far', tags: { type: 'route', route: 'bus' }, members: [{ type: 'way', ref: large.id, role: '' }] },
+  );
+  const ids = relationCandidatesAt(project, { x: 5, y: 5 }, { tolerance: 6 })
+    .map((candidate) => candidate.relation.id);
+  // Both multipolygons contain the point; the smaller area wins. The route on
+  // the outer square is 5 m away and the outer rectangle is 15 m away.
+  assert.deepEqual(ids, ['small', 'large', 'route']);
+});
+
+test('hitRelation can restrict left-click selection to multipolygons', () => {
+  const project = createProject();
+  putNodes(project, [['a', 0, 0], ['b', 10, 0]]);
+  const way = line(project, ['a', 'b']);
+  project.relations.push({
+    id: 'route',
+    tags: { type: 'route', route: 'bus' },
+    members: [{ type: 'way', ref: way.id, role: '' }],
+  });
+  assert.equal(hitRelation(project, { x: 5, y: 0 }, { tolerance: 1 })?.relationId, 'route');
+  assert.equal(hitRelation(project, { x: 5, y: 0 }, { tolerance: 1, types: ['multipolygon'] }), null);
 });

@@ -6,7 +6,8 @@ import {installFillTool} from './editor/ui/fill-tool.js';
 import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
 import { installRelationPanel } from './editor/ui/relation-panel.js';
-import { hitRelation, relationBounds, relationLayerMarkup } from './editor/render/relation.js';
+import { hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup } from './editor/render/relation.js';
+import { relationTypeOf } from './editor/model/relation-catalog.js';
 import { assemblyLayerMarkup } from './editor/render/assembly.js';
 import { deleteRelation } from './editor/relation/commands.js';
 import {isAdministrativePlace,isAdministrativeBoundary,adminLevel,boundaryCategory,
@@ -4449,6 +4450,7 @@ map.addEventListener('pointerdown', (e) => {
       tolerance: 8 / scale(),
       revision: contentRevision,
       zoom: zoomLevels.layoutScale,
+      types: ['multipolygon'],
     });
     if (relationTarget) {
       clickContext = null;
@@ -4602,6 +4604,7 @@ map.addEventListener('pointerdown', (e) => {
     };
     if (!nodeFeatures?.length && !add && !target) {
       selected = [];
+      selectedRelations = [];
       markNodes(null, []);
     }
     render();
@@ -7391,6 +7394,45 @@ function runCommand(action) {
   }
   if ($(action) && !$(action).disabled) $(action).click();
 }
+const RELATION_MENU_LABELS = {
+  multipolygon: '多面',
+  boundary: '边界',
+  'administrative-boundary': '行政边界',
+  route: '线路',
+  route_master: '线路总表',
+  restriction: '转向限制',
+  public_transport: '站点组',
+  associatedStreet: '地址关联',
+};
+const RELATION_MENU_LIMIT = 10;
+
+/**
+ * Right-click candidates: multipolygons containing the point first (smallest
+ * area first), then other relation types by distance. Beyond the limit the
+ * remainder folds into one submenu so the main menu stays short.
+ */
+function relationContextItems(q) {
+  const candidates = relationCandidatesAt(project, q, {
+    tolerance: 10 / scale(),
+    revision: contentRevision,
+    zoom: zoomLevels.layoutScale,
+  });
+  if (!candidates.length) return [];
+  const items = candidates.map(({ relation }) => {
+    const type = relationTypeOf(relation);
+    return {
+      label: relation.name || relation.tags?.name || relation.tags?.ref ||
+        RELATION_MENU_LABELS[type] || type || '关系',
+      action: () => selectRelationIds([relation.id]),
+    };
+  });
+  if (items.length <= RELATION_MENU_LIMIT) return [...items, { separator: true }];
+  return [
+    ...items.slice(0, RELATION_MENU_LIMIT),
+    { label: '选择其他关系…', children: items.slice(RELATION_MENU_LIMIT) },
+    { separator: true },
+  ];
+}
 map.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   closeMenu();
@@ -7422,15 +7464,18 @@ map.addEventListener('contextmenu', (e) => {
   }
   if (!target && !selected.length)
     return showMenu(
-      arrangeContextMenu([
-        {label:'插入节点',disabled:!nearestModifierNodeTarget('insert',q),action:()=>insertNodeAt(q)},
-        { label: '粘贴到当前图层', shortcut: 'Ctrl+V', action: () => nodeClipboardAction('v') },
-        { label: '原位粘贴', shortcut: 'Ctrl+Alt+V', action: () => nodeClipboardAction('v', true) },
-        { separator: true },
-        { label: '撤销', disabled: !history.length, action: () => runCommand('undo') },
-        { label: '适合画布', action: fit },
-        { label: '导入…', action: () => $('import').click() },
-      ],settings(project).shortcuts,shortcutLabel),
+      [
+        ...relationContextItems(q),
+        ...arrangeContextMenu([
+          {label:'插入节点',disabled:!nearestModifierNodeTarget('insert',q),action:()=>insertNodeAt(q)},
+          { label: '粘贴到当前图层', shortcut: 'Ctrl+V', action: () => nodeClipboardAction('v') },
+          { label: '原位粘贴', shortcut: 'Ctrl+Alt+V', action: () => nodeClipboardAction('v', true) },
+          { separator: true },
+          { label: '撤销', disabled: !history.length, action: () => runCommand('undo') },
+          { label: '适合画布', action: fit },
+          { label: '导入…', action: () => $('import').click() },
+        ],settings(project).shortcuts,shortcutLabel),
+      ],
       e.clientX,
       e.clientY,
     );

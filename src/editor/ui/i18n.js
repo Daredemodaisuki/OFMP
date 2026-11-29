@@ -200,6 +200,7 @@ const translations = new Map(Object.entries({
   '实线': 'Solid', '虚线': 'Dashed', '点线': 'Dotted', '无描边': 'No stroke', '有描边': 'Stroke', '端头': 'Cap', '圆头': 'Round', '平头': 'Butt',
   '顺时针': 'Clockwise', '逆时针': 'Counterclockwise', '保持宽高比例': 'Keep aspect ratio', '旋转': 'Rotate', '缩放': 'Scale', '水平翻转': 'Flip horizontally', '垂直翻转': 'Flip vertically',
   '设置行政关系': 'Set administrative relation', '增加面': 'Add area', '删除面': 'Remove area', '行政边界': 'Administrative boundary', '行政区划': 'Administrative area',
+  '多面': 'Multipolygon', '边界': 'Boundary', '线路': 'Route', '线路总表': 'Route master', '转向限制': 'Turn restriction', '站点组': 'Stop area', '地址关联': 'Associated street', '选择其他关系…': 'Choose another relation…',
   '桥梁': 'Bridge', '隧道': 'Tunnel', '桥梁区段': 'Bridge section', '隧道区段': 'Tunnel section', '地面': 'Ground', '普通': 'Normal', '高架': 'Bridge',
   '结构': 'Structure', '高度层级': 'Level', '地名文字': 'Place name', '未命名': 'Untitled', '文本内容': 'Text',
   '打开地名生成器': 'Open place-name generator', '地名生成器': 'Place-name generator', '打开地名库': 'Open place-name library',

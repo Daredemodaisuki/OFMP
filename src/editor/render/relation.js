@@ -11,6 +11,13 @@ import { memberId, relationMembers } from '../model/relation-model.js';
 import { esc } from './render.js';
 
 const RELATION_GROUP = '关系';
+// Administrative boundaries are aggregated by a relation, but every member is
+// already a rendered node/way feature. Giving the relation its own paint made
+// each shared boundary draw once per adjacent area on top of the member's own
+// style, so these types deliberately contribute no markup.
+const NON_RENDERING_RELATION_TYPES = new Set(['boundary', 'administrative-boundary']);
+export const relationRenders = (relation) =>
+  !NON_RENDERING_RELATION_TYPES.has(relationTypeOf(relation));
 const clampOpacity = (value) => Math.max(0, Math.min(1, value));
 
 const geometryCache = new WeakMap();
@@ -329,6 +336,7 @@ export function relationMarkup(
   relation,
   { scale = 1, selected = false, revision = null, zoom = null } = {},
 ) {
+  if (!relationRenders(relation)) return '';
   if (!relationVisibleAtZoom(project, relation, zoom)) return '';
   const geometry = relationGeometry(project, relation, { revision });
   if (!geometry) return '';
@@ -371,7 +379,7 @@ export function relationLayerMarkup(
   project,
   { scale = 1, selectedIds = [], revision = null, zoom = null } = {},
 ) {
-  const relations = project?.relations || [];
+  const relations = (project?.relations || []).filter(relationRenders);
   if (!relations.length) return '';
   const selected = new Set(selectedIds);
   return relations
@@ -429,12 +437,59 @@ function geometryDistance(project, geometry, q) {
 }
 
 /**
+ * Relations that a context menu can offer at a project-space point: first the
+ * multipolygons whose interior contains it (smallest area first), then every
+ * other relation type near it (nearest first). Boundary relations are included
+ * here even though they paint nothing, so the menu is the way to select them.
+ */
+export function relationCandidatesAt(
+  project,
+  q,
+  { tolerance = 0, revision = null, zoom = null } = {},
+) {
+  const areas = [];
+  const nearby = [];
+  for (const relation of project?.relations || []) {
+    if (!relationVisibleAtZoom(project, relation, zoom) || relationLocked(project, relation)) continue;
+    const geometry = relationGeometry(project, relation, { revision });
+    if (!geometry) continue;
+    if (geometry.kind === 'multipolygon') {
+      const ring = geometry.rings.find((candidate) => {
+        const outer = toPoints(project, candidate.nodes);
+        if (outer.length < 3 || !pointInPolygon(q, outer)) return false;
+        return !candidate.holes.some((hole) => pointInPolygon(q, toPoints(project, hole)));
+      });
+      if (!ring) continue;
+      const outer = toPoints(project, ring.nodes);
+      const area = Math.abs(ringArea(outer)) - ring.holes.reduce(
+        (sum, hole) => sum + Math.abs(ringArea(toPoints(project, hole))),
+        0,
+      );
+      areas.push({ relation, kind: 'area', area: Math.max(0, area) });
+      continue;
+    }
+    const distance = geometryDistance(project, geometry, q);
+    if (!Number.isFinite(distance) || distance > tolerance) continue;
+    nearby.push({ relation, kind: 'near', distance });
+  }
+  const byId = (a, b) => String(a.relation.id).localeCompare(String(b.relation.id));
+  areas.sort((a, b) => a.area - b.area || byId(a, b));
+  nearby.sort((a, b) => a.distance - b.distance || byId(a, b));
+  return [...areas, ...nearby];
+}
+
+/**
  * Nearest relation under a project-space point. Ordinary objects are expected
  * to be resolved by the caller first; this is the fallback hit layer.
  */
-export function hitRelation(project, q, { tolerance = 0, revision = null, zoom = null } = {}) {
+export function hitRelation(
+  project,
+  q,
+  { tolerance = 0, revision = null, zoom = null, types = null } = {},
+) {
   let best = null;
   for (const relation of project?.relations || []) {
+    if (types && !types.includes(relationTypeOf(relation))) continue;
     if (!relationVisibleAtZoom(project, relation, zoom) || relationLocked(project, relation)) continue;
     const geometry = relationGeometry(project, relation, { revision });
     const distance = geometryDistance(project, geometry, q);
