@@ -1,5 +1,39 @@
-// Chromium 96 can run the editor modules but predates these synchronous APIs.
+// Older Chromium WebViews can run the editor modules but predate these APIs.
 // Install the fallbacks in each realm that runs editor code.
+if (typeof Object.hasOwn !== 'function') {
+  Object.defineProperty(Object, 'hasOwn', {
+    configurable: true, writable: true,
+    value(object, key) { return Object.prototype.hasOwnProperty.call(object, key); },
+  });
+}
+
+if (typeof Array.prototype.at !== 'function') {
+  Object.defineProperty(Array.prototype, 'at', {
+    configurable: true, writable: true,
+    value(index) {
+      if (this == null) throw new TypeError('Invalid array');
+      const array = Object(this);
+      const length = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(+array.length) || 0));
+      const offset = Math.trunc(+index) || 0;
+      const position = offset < 0 ? length + offset : offset;
+      return position >= 0 && position < length ? array[position] : undefined;
+    },
+  });
+}
+
+if (globalThis.isSecureContext && globalThis.crypto && typeof crypto.randomUUID !== 'function') {
+  Object.defineProperty(crypto, 'randomUUID', {
+    configurable: true, writable: true,
+    value() {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    },
+  });
+}
+
 if (typeof globalThis.structuredClone !== 'function') {
   Object.defineProperty(globalThis, 'structuredClone', {
     configurable: true, writable: true,

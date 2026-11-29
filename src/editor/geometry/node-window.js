@@ -359,6 +359,16 @@ export function updateNodeWindows(project, ids) {
     if (current === window) current.update(ids);
   }
 }
+export function forgetNodeWindows(project, features) {
+  const state = projectState(project);
+  for (const feature of features) {
+    const entry = cache.get(feature);
+    if (entry?.project !== project) continue;
+    unregister(state, entry);
+    entry.disposeNativePaths();
+    cache.delete(feature);
+  }
+}
 export function clearNodeWindows(project, { preserveSVG = false } = {}) {
   const state = projectState(project);
   state.ordinaryRevision++;

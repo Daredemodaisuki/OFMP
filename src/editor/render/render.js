@@ -687,6 +687,7 @@ function drawProject(
     waterClipOnly = null,
     onStage = null,
     streamSceneParts = false,
+    returnMarkup = true,
     partitionRoadBands = false,
     paintViewport = null,
     appendingPoints = false,
@@ -1128,7 +1129,6 @@ function drawProject(
     engine.retainedPaint = { project: owner, key: paintKey, markup: geometryMarkup, plan:retainedGeometryPlan, roadBands, bottom, top };
     engine.stats.paintBuilds = (engine.stats.paintBuilds || 0) + 1;
   }
-  const parts = [externalBackground ? '' : bottom, geometryMarkup];
   // Area symbols are cartographic markers, independent of their fill plane.
   // Emit them with the point overlay so buildings, roads and later land fills
   // cannot cover them. Text still uses the normal label collision pass.
@@ -1182,9 +1182,8 @@ function drawProject(
     geometryPlan: retainedGeometryPlan, bottom,
     ...(streamSceneParts ? { decorationItems, roadBands } : {}),
   });
-  parts.push(decorations, '</g>');
   if (onStage) onStage('decorations', performance.now());
-  return parts.join('');
+  return returnMarkup ? (externalBackground ? '' : bottom) + geometryMarkup + decorations + '</g>' : '';
 }
 export function exportSVG(p, width, visible = () => true, references = true, options={}) {
   const height = Math.round((width * p.extent.height) / p.extent.width);

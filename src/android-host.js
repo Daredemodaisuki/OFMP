@@ -25,6 +25,32 @@
     if (port) port.postMessage(message);
     else waiting.push(message);
   });
+  let recoveryWork = Promise.resolve();
+  function queueRecovery(work) {
+    const result = recoveryWork.then(work);
+    recoveryWork = result.catch(() => {});
+    return result;
+  }
+  function writeRecovery(data) {
+    return queueRecovery(async () => {
+      const token = await call('beginAutosave');
+      try {
+        // WebMessagePort uses UTF-16. Bound each JNI transfer and keep
+        // surrogate pairs together when Java encodes the chunk as UTF-8.
+        for (let start = 0; start < data.length;) {
+          let end = Math.min(start + 512 * 1024, data.length);
+          const code = data.charCodeAt(end - 1);
+          if (end < data.length && code >= 0xd800 && code <= 0xdbff) end--;
+          await call('appendAutosave', { token, chunk: data.slice(start, end) });
+          start = end;
+        }
+        return await call('finishAutosave', { token });
+      } catch (error) {
+        await call('abortAutosave', { token }).catch(() => {});
+        throw error;
+      }
+    });
+  }
   let startupPending = true;
   window.addEventListener('error', (event) => {
     if (!startupPending) return;
@@ -43,14 +69,26 @@
   });
   window.desktop = {
     startupReady: () => call('startupReady').then(() => { startupPending = false; }),
-    openProject: () => call('open'),
-    projectOpened: (token) => call('opened', { token }),
+    openProject: async () => {
+      const result = await call('open');
+      if (!result?.token || result.data != null) return result;
+      const response = await fetch('/project-document/' + encodeURIComponent(result.token), { cache: 'no-store' });
+      if (!response.ok) throw Error('Cannot read the selected document');
+      return { ...result, project: await response.json() };
+    },
+    projectOpened: (token, project) => call('opened', { token, projectId: project?.id }),
     saveProject: (name, data, saveAs, projectId) => call('saveProject', { name, data, saveAs, projectId }),
     save: (name, data) => call('export', { name, data }),
     saveToGallery: (name, data) => call('saveToGallery', { name, data }),
-    autosave: (data) => call('autosave', { data }),
-    recover: () => call('recover'),
-    clearRecovery: () => call('clearRecovery'),
+    autosave: writeRecovery,
+    recover: async () => {
+      const result = await call('recover');
+      if (!result?.token) return result;
+      const response = await fetch('/project-recovery/' + encodeURIComponent(result.token), { cache: 'no-store' });
+      if (!response.ok) throw Error('Cannot read the recovery file');
+      return { data: await response.text(), time: result.time };
+    },
+    clearRecovery: () => queueRecovery(() => call('clearRecovery')),
     writeClipboard: (text) => call('clipboardWrite', { text }),
     readClipboard: () => call('clipboardRead'),
   };

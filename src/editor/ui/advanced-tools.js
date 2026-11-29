@@ -231,7 +231,7 @@ export function installAdvanced(api) {
       return n;
     }
     if (!n || n.after !== afterKey || label) {
-      n = { after: afterKey, label: label || describeChange(before, after), time: new Date().toISOString() };
+      n = { after: afterKey, label: label || before?.label || describeChange(before, after), time: new Date().toISOString() };
       notes.set(key, n);
     }
     return n;
@@ -968,11 +968,11 @@ export function installAdvanced(api) {
     // It publishes the current stacks immediately; the normal debounced path
     // remains unchanged for ordinary edits.
     persistNow: () => persist(true),
-    updated(label) {
+    updated(label, replaying = false) {
       if (label && api.lastUndoState) {
         const before = api.lastUndoState();
         if (before) notes.set(historyKey(before), { after: null, label, time: new Date().toISOString() });
-      } else {
+      } else if (!replaying) {
         const s = state();
         if (s.past.length) note(s.past.at(-1), s.current, label);
       }

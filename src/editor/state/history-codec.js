@@ -5,6 +5,7 @@ import { normalizePlanetRoadMetrics } from '../../planet/road-metrics.js';
 import { toLayeredProject } from '../model/layered-schema.js';
 import { isRuntimeProject, runtimeProject } from '../runtime/runtime-project.js';
 import { materializeFeatures } from '../runtime/feature-adapter.js';
+import { applyHistoryNodes, historyNodeBucket, historyNodeChanges, prepareHistoryTransition } from './history-transition.js';
 
 function sourceStamp(feature, ref) {
   const { nodes, holes, ...metadata } = feature;
@@ -93,7 +94,6 @@ export class HistoryCodec {
     this.parsedSVG = new Map();
     this.parsedSVGBytes = 0;
     this.styleBaselines = new WeakMap();
-    this.nodeBuckets = new Map();
     this.nodeBlocks = [];
     this.nodeOwner = null;
     this.parsedNodes = new Map();
@@ -101,6 +101,7 @@ export class HistoryCodec {
     this.chains = new WeakMap();
     this.parsedChains = new Map();
     this.parsedChainBytes = 0;
+    this.recentCaptures = [];
   }
 
   intern(value) {
@@ -330,26 +331,36 @@ export class HistoryCodec {
     this.lastCapture = { project, pointIds, configs, configPointers, serialized, atlasCapture,
       featureCount: project.features.length, regularNodes: geometry?.nodes || project.nodes,
       features: new WeakMap(project.features.map((f, i) => [f, features[i]])) };
-    let encodedHeader;
+    let encodedHeader, transitionHeader, encodedAtlas;
     if (atlasCapture) {
       // Keep features inline for the disk history index, while reusing their
       // serialized representation when only a basemap changes.
       const { extensions, ...base } = header;
       const { planetAtlas: archive, ...otherExtensions } = extensions;
       const { features: archivedFeatures, ...atlasHeader } = archive;
-      const encodedAtlas = pack(atlasHeader).slice(0, -1) + ',"features":' + atlasCapture.packedFeatures + '}';
-      const encodedExtensions = pack(otherExtensions).slice(0, -1) + ',"planetAtlas":' + encodedAtlas + '}';
-      encodedHeader = pack({ id: project.id, ...base }).slice(0, -1) + ',"extensions":' + encodedExtensions;
+      encodedAtlas = pack(atlasHeader).slice(0, -1) + ',"features":' + atlasCapture.packedFeatures + '}';
+      const encodedExtensions = pack(otherExtensions).slice(0, -1);
+      const encodedBase = pack({ id: project.id, ...base }).slice(0, -1) + ',"extensions":';
+      transitionHeader = encodedBase + encodedExtensions + '}}';
+      encodedHeader = encodedBase + encodedExtensions + ',"planetAtlas":' + encodedAtlas + '}';
     } else encodedHeader = pack({ id: project.id, ...header }).slice(0, -1);
-    return encodedHeader + ',"features":[' + records.join(',') + ']}';
+    const data = encodedHeader + ',"features":[' + records.join(',') + ']}';
+    // Keep the last few compact layouts for immediate undo. Their feature
+    // strings already belong to the writer, and are often shared by edits.
+    if (data.length <= 24 * 1024 * 1024) {
+      this.recentCaptures.unshift({ data, records, ids: project.features.map(f => f.id),
+        header: transitionHeader || encodedHeader + '}', atlas: encodedAtlas });
+      if (this.recentCaptures.length > 2) this.recentCaptures.pop();
+    } else this.recentCaptures.length = 0;
+    return data;
   }
 
-  restore(data) {
+  expand(data) {
     // Expand reserved, single-field reference objects before parsing. A JSON
     // reviver otherwise visits every x/y coordinate and scalar in a large map.
     // Quotes inside user strings are escaped, so these object tokens cannot
     // match marker-looking text inside names, SVG markup or other string data.
-    const expanded = data.replace(
+    return data.replace(
       /\{\s*"(__ofmp_config|__ofmp_asset)"\s*:\s*"([^"\\]+)"\s*\}/g,
       (_, kind, id) => {
         if (!this.assets.has(id))
@@ -362,7 +373,85 @@ export class HistoryCodec {
         return kind === "__ofmp_config" ? value : JSON.stringify(value);
       },
     );
-    const project = JSON.parse(expanded);
+  }
+
+  transitionState(data) {
+    const capture = this.recentCaptures.find(entry => entry.data === data);
+    if (capture) return { ...capture, header: JSON.parse(capture.header) };
+    const { features, ...header } = JSON.parse(data);
+    const atlas = header.extensions.planetAtlas;
+    delete header.extensions.planetAtlas;
+    return { header, atlas: atlas && JSON.stringify(atlas),
+      records: features.map(feature => JSON.stringify(feature)),
+      ids: features.map(feature => feature.id ?? this.svgPayload(feature.__ofmp_svg).feature.id) };
+  }
+
+  prepareTransition(project, current, target) {
+    return prepareHistoryTransition(project, this.transitionState(current), this.transitionState(target), {
+      readNodes: id => this.nodeBlock(id),
+      nodeChanges: (before, after) => this.transitionNodes(before, after),
+      decode: value => value === undefined ? undefined : JSON.parse(this.expand(JSON.stringify(value))),
+      readFeature: (raw, nodes) => this.restoreGeometry([JSON.parse(this.expand(raw))], nodes)[0],
+    });
+  }
+
+  transitionNodes(before, after) {
+    const left = before.__ofmp_node_blocks?.join(','), right = after.__ofmp_node_blocks?.join(',');
+    const readBlock = id => this.nodeBlock(id);
+    if (!left || !right) return historyNodeChanges(before, after, readBlock);
+    if (left === right) return new Map();
+    const last = this.recentNodeTransition;
+    if (last?.left === left && last.right === right) return new Map(last.forward);
+    if (last?.left === right && last.right === left) return new Map(last.inverse);
+    const inverse = new Map(), forward = historyNodeChanges(before, after, readBlock, inverse);
+    this.recentNodeTransition = forward.size === inverse.size ? { left, right, forward: new Map(forward), inverse } : null;
+    return forward;
+  }
+
+  applyTransition(project, patch) {
+    for (const [key, value] of Object.entries(patch.fields)) {
+      if (value === undefined) delete project[key];
+      else project[key] = value;
+    }
+    applyHistoryNodes(project.nodes, patch.nodes);
+    if (patch.atlasNodes) applyHistoryNodes(patch.extensions.planetAtlas.nodes, patch.atlasNodes);
+    project.features = patch.features;
+    if (isRuntimeProject(project)) {
+      // 分层运行时的 extensions.display/stylePolicies/styleTheme 是 render.layers
+      // 的别名；整体替换 extensions 会丢掉这些绑定，必须按 key 写回。
+      const extensions = project.extensions;
+      for (const key of patch.extKeys) {
+        if (Object.hasOwn(patch.extensions, key)) extensions[key] = patch.extensions[key];
+        else delete extensions[key];
+      }
+      if (patch.styleContextChanged)
+        extensions.display = { ...(patch.extensions.display ?? extensions.display) };
+      // replaceFeatures 会把扁平记录包成新的 live handle；历史补丁和瓦片缓存
+      // 按对象身份比较，这里把 after 换成当前 handle。
+      const live = new Map(project.features.map((feature) => [feature.id, feature]));
+      for (const [id, item] of patch.changed)
+        if (item.after) item.after = live.get(id) ?? item.after;
+    } else if (patch.extKeys.size || patch.styleContextChanged) project.extensions = patch.extensions;
+    if (patch.context) restoreStyleContext(project, {
+      styles: patch.context.baseline, basePaintOverrides: patch.context.basePaintOverrides,
+    });
+    if (patch.extKeys.has('planetAtlas')) normalizePlanetRoadMetrics(project);
+    // Incremental capture's cached blocks describe the state we just left.
+    if (patch.changed.size || patch.nodes.size || patch.extKeys.has('planetAtlas')) {
+      this.lastCapture = null;
+      this.nodeBlocks = [];
+    }
+  }
+
+  restoreAtlas(atlas) {
+    const entries = Object.entries(atlas.features);
+    const features = this.restoreGeometry(entries.map(([, feature]) => feature), atlas.nodes, Object.values(atlas.references));
+    atlas.features = Object.fromEntries(entries.map(([id], index) => [id, features[index]]));
+    return atlas;
+  }
+
+  restore(data) {
+    const project = JSON.parse(this.expand(data));
     if (project.nodes?.__ofmp_node_blocks)
       project.nodes = this.restoreNodes(project.nodes.__ofmp_node_blocks);
     const context = project.extensions?.__ofmpStyleContext;
@@ -380,15 +469,7 @@ export class HistoryCodec {
     );
     const atlas = project.extensions?.planetAtlas;
     if (atlas) {
-      const entries = Object.entries(atlas.features),
-        features = this.restoreGeometry(
-          entries.map(([, feature]) => feature),
-          atlas.nodes,
-          Object.values(atlas.references),
-        );
-      atlas.features = Object.fromEntries(
-        entries.map(([id], i) => [id, features[i]]),
-      );
+      this.restoreAtlas(atlas);
       normalizePlanetRoadMetrics(project);
     }
     if (!this.layered) return project;
@@ -424,26 +505,14 @@ export class HistoryCodec {
   compactNodes(nodes, owner,changedIds=null) {
     if (this.nodeOwner !== owner) {
       this.nodeOwner = owner;
-      this.nodeBuckets.clear();
       this.nodeBlocks = [];
     }
-    const bucketOf = id => {
-      let bucket = this.nodeBuckets.get(id);
-      if (bucket === undefined) {
-        let hash = 2166136261;
-        for (let i = 0; i < id.length; i++)
-          hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
-        bucket = hash & 255;
-        this.nodeBuckets.set(id, bucket);
-      }
-      return bucket;
-    };
     const buckets = new Map();
     if (changedIds && this.nodeBlocks.length) {
       for (const id of changedIds) {
-        const bucket = bucketOf(id);
+        const bucket = historyNodeBucket(id);
         if (!buckets.has(bucket)) {
-          const block = {};
+          const block = Object.create(null);
           for (const key of this.nodeBlocks[bucket]?.keys || [])
             if (Object.hasOwn(nodes, key)) block[key] = nodes[key];
           buckets.set(bucket, block);
@@ -455,14 +524,22 @@ export class HistoryCodec {
     } else {
       const keys = Object.keys(nodes);
       if (keys.length < 2000) { this.nodeBlocks = []; return nodes; }
-      for (const id of keys) {
-        const bucket = bucketOf(id);
-        if (!buckets.has(bucket)) buckets.set(bucket, {});
-        buckets.get(bucket)[id] = nodes[id];
+      // Group keys rather than building a second full set of node tables in
+      // memory. Only the block about to be serialised needs a dictionary.
+      const groups = Array.from({ length: 256 }, () => []);
+      for (const id of keys) groups[historyNodeBucket(id)].push(id);
+      for (const [bucket, ids] of groups.entries()) {
+        if (!ids.length) {
+          if (bucket < this.nodeBlocks.length) this.nodeBlocks[bucket] = null;
+          continue;
+        }
+        const block = Object.create(null);
+        for (const id of ids) block[id] = nodes[id];
+        const raw = JSON.stringify(block);
+        if (raw !== this.nodeBlocks[bucket]?.raw)
+          this.nodeBlocks[bucket] = { keys: ids, raw, id: this.intern(raw) };
       }
-      // A full capture must also clear buckets emptied by deletions.
-      for (let i = 0; i < this.nodeBlocks.length; i++)
-        if (!buckets.has(i)) this.nodeBlocks[i] = null;
+      return { __ofmp_node_blocks: this.nodeBlocks.filter(Boolean).map(block => block.id) };
     }
     for (const [bucket, block] of buckets) {
       const keys = Object.keys(block);
@@ -480,39 +557,40 @@ export class HistoryCodec {
   restoreNodes(ids) {
     const nodes = {};
     for (const id of ids) {
-      const raw = this.assets.get(id);
-      if (raw === undefined) throw Error("历史记录缺少节点数据");
-      let block = this.parsedNodes.get(id);
-      if (!block) {
-        const values = JSON.parse(raw), keys = Object.keys(values);
-        let other;
-        for (const key of keys) {
-          const q = values[key];
-          if (!q || typeof q !== "object" || Array.isArray(q) ||
-              Object.keys(q).length !== 2 || !Object.hasOwn(q, "x") || !Object.hasOwn(q, "y")) {
-            (other ??= new Set()).add(key);
-          }
-        }
-        block = { values, keys, other };
-        while (
-          this.parsedNodeBytes + raw.length > 32 * 1024 * 1024 &&
-          this.parsedNodes.size
-        ) {
-          const first = this.parsedNodes.keys().next().value;
-          this.parsedNodeBytes -= this.assets.get(first).length;
-          this.parsedNodes.delete(first);
-        }
-        if (raw.length < 32 * 1024 * 1024) {
-          this.parsedNodes.set(id, block);
-          this.parsedNodeBytes += raw.length;
-        }
-      }
+      const block = this.nodeBlock(id);
       for (const key of block.keys) {
         const q = block.values[key];
         nodes[key] = block.other?.has(key) ? structuredClone(q) : { x: q.x, y: q.y };
       }
     }
     return nodes;
+  }
+
+  nodeBlock(id) {
+    const cached = this.parsedNodes.get(id);
+    if (cached) return cached;
+    const raw = this.assets.get(id);
+    if (raw === undefined) throw Error("历史记录缺少节点数据");
+    const values = JSON.parse(raw), keys = Object.keys(values);
+    let other;
+    for (const key of keys) {
+      const q = values[key];
+      if (!q || typeof q !== "object" || Array.isArray(q) ||
+          Object.keys(q).length !== 2 || !Object.hasOwn(q, "x") || !Object.hasOwn(q, "y")) {
+        (other ??= new Set()).add(key);
+      }
+    }
+    const block = { values, keys, other, characters: raw.length };
+    while (this.parsedNodeBytes + raw.length > 32 * 1024 * 1024 && this.parsedNodes.size) {
+      const first = this.parsedNodes.keys().next().value;
+      this.parsedNodeBytes -= this.parsedNodes.get(first).characters;
+      this.parsedNodes.delete(first);
+    }
+    if (raw.length < 32 * 1024 * 1024) {
+      this.parsedNodes.set(id, block);
+      this.parsedNodeBytes += raw.length;
+    }
+    return block;
   }
 
   restoreGeometry(features, projectNodes, references = []) {
@@ -527,24 +605,7 @@ export class HistoryCodec {
           );
         return f;
       }
-      const raw = this.assets.get(f.__ofmp_svg);
-      if (raw === undefined) throw Error("历史记录缺少 SVG 几何");
-      let payload = this.parsedSVG.get(f.__ofmp_svg);
-      if (!payload) {
-        payload = JSON.parse(raw);
-        if (raw.length < 64 * 1024 * 1024) {
-          while (
-            this.parsedSVGBytes + raw.length > 64 * 1024 * 1024 &&
-            this.parsedSVG.size
-          ) {
-            const oldest = this.parsedSVG.keys().next().value;
-            this.parsedSVGBytes -= this.assets.get(oldest)?.length || 0;
-            this.parsedSVG.delete(oldest);
-          }
-          this.parsedSVG.set(f.__ofmp_svg, payload);
-          this.parsedSVGBytes += raw.length;
-        }
-      }
+      const payload = this.svgPayload(f.__ofmp_svg);
       for (const [id, q] of Object.entries(payload.nodes)) {
         if (!Object.hasOwn(projectNodes, id)) projectNodes[id] = q;
       }
@@ -566,6 +627,24 @@ export class HistoryCodec {
       });
       return feature;
     });
+  }
+
+  svgPayload(id) {
+    const raw = this.assets.get(id);
+    if (raw === undefined) throw Error('历史记录缺少 SVG 几何');
+    let payload = this.parsedSVG.get(id);
+    if (payload) return payload;
+    payload = JSON.parse(raw);
+    if (raw.length < 64 * 1024 * 1024) {
+      while (this.parsedSVGBytes + raw.length > 64 * 1024 * 1024 && this.parsedSVG.size) {
+        const oldest = this.parsedSVG.keys().next().value;
+        this.parsedSVGBytes -= this.assets.get(oldest)?.length || 0;
+        this.parsedSVG.delete(oldest);
+      }
+      this.parsedSVG.set(id, payload);
+      this.parsedSVGBytes += raw.length;
+    }
+    return payload;
   }
 
   compactChain(ids) {
@@ -697,6 +776,8 @@ export class HistoryCodec {
     this.compactScheduled=false;
     this.compactWorkerFailed=false;
     this.lastCapture=null;
+    this.recentCaptures.length = 0;
+    this.recentNodeTransition = null;
     this.assets.clear();
     this.byValue.clear();
     this.byDigest.clear();
@@ -706,7 +787,6 @@ export class HistoryCodec {
     this.styleBaselines = new WeakMap();
     this.parsedSVG.clear();
     this.parsedSVGBytes = 0;
-    this.nodeBuckets.clear();
     this.nodeBlocks = [];
     this.nodeOwner = null;
     this.parsedNodes.clear();

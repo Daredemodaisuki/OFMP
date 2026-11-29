@@ -186,7 +186,7 @@ app.on('browser-window-created', (_, win) => win.webContents.once('did-finish-lo
       app.exit(0);
       return;
     }
-    await camera('plane');
+    if (process.env.OFMP_HISTORY_ONLY !== '1') await camera('plane');
     await run("document.getElementById('fit').click()");
     const {x,y} = await center();
     const count = await run('__ofmpPerformanceSummary().features');
@@ -198,7 +198,16 @@ app.on('browser-window-created', (_, win) => win.webContents.once('did-finish-lo
     mouse({type:'mouseUp', button:'left', x,y,clickCount:1});
     assert.equal(await run('__ofmpPerformanceSummary().features'), count + 1, 'point edit did not commit');
     const times = [];
-    await run('window.__ofmpTraceHistory = true');
+    await run(`(async () => {
+      window.__ofmpTraceHistory = true;
+      const { HistoryCodec } = await import('./src/editor/state/history-codec.js');
+      const restore = HistoryCodec.prototype.restore;
+      window.__historyBenchmarkFullRestores = 0;
+      HistoryCodec.prototype.restore = function (...args) {
+        window.__historyBenchmarkFullRestores++;
+        return restore.apply(this, args);
+      };
+    })()`);
     for (let i = 0; i < 6; i++) {
       const id = i % 2 ? 'redo' : 'undo';
       const duration = await measureHistory(id);
@@ -207,10 +216,13 @@ app.on('browser-window-created', (_, win) => win.webContents.once('did-finish-lo
     }
     console.log('HISTORY', JSON.stringify({ firstMs: times.slice(0,2), repeatedMs:times.slice(2),
       stages: await run('window.__ofmpHistoryTiming') }));
-    for (const offset of [18,36]) {
+    for (const [index, offset] of [18,36].entries()) {
       await run("document.querySelector('[data-tool=draw]').click()");
+      await wait(110);
       mouse({type:'mouseDown', button:'left', x:x+offset, y, clickCount:1});
       mouse({type:'mouseUp', button:'left', x:x+offset, y, clickCount:1});
+      for (let attempt = 0; attempt < 20 && await run('__ofmpPerformanceSummary().features') !== count + index + 2; attempt++)
+        await wait(50);
     }
     assert.equal(await run('__ofmpPerformanceSummary().features'), count + 3);
     const sequence = [];
@@ -239,8 +251,38 @@ app.on('browser-window-created', (_, win) => win.webContents.once('did-finish-lo
     assert.equal(await run("Number(document.getElementById('mapWidth').value)"), width);
     const snapshotRedo = await measureHistory('redo');
     assert.equal(await run("Number(document.getElementById('mapWidth').value)"), width + 1);
-    console.log('SNAPSHOT_HISTORY', JSON.stringify({ undoMs: snapshotUndo, redoMs: snapshotRedo,
-      stages: await run('window.__ofmpHistoryTiming') }));
+    const stages = await run('window.__ofmpHistoryTiming');
+    assert.deepEqual(stages.slice(-2).map(stage => [stage.mode, stage.features, stage.nodes]),
+      [['delta', 0, 0], ['delta', 0, 0]], 'map dimensions must replay without restoring map geometry');
+    const removed = await run(`(() => {
+      const layer = document.querySelector('[data-category=water] [data-action=view]');
+      if (!layer) throw Error('Water layer is unavailable');
+      if (!layer.classList.contains('on')) layer.click();
+      const edit = document.querySelectorAll('[role=menubar] > button')[1];
+      const invoke = labels => {
+        edit.click();
+        const item = [...document.querySelectorAll('.popup-menu > button')].find(button =>
+          labels.some(label => label.toLowerCase() === button.querySelector('span')?.textContent.toLowerCase()));
+        if (!item || item.disabled) throw Error('Edit menu action is unavailable: ' + labels[0]);
+        item.click();
+      };
+      invoke(['全选', 'Select All']);
+      const selected = __ofmpSelectionSummary().selected.length;
+      if (!selected) throw Error('No visible water polygons selected');
+      invoke(['删除对象', 'Delete Object', 'Delete Objects']);
+      return selected;
+    })()`);
+    assert.ok(removed > 0, 'delete test selected no objects');
+    assert.equal(await run('__ofmpPerformanceSummary().features'), count + 3 - removed, 'selected objects were not deleted');
+    const deleteUndo = await measureHistory('undo');
+    assert.equal(await run('__ofmpPerformanceSummary().features'), count + 3, 'undo did not restore the deleted object');
+    const deleteRedo = await measureHistory('redo');
+    assert.equal(await run('__ofmpPerformanceSummary().features'), count + 3 - removed, 'redo did not remove the restored objects');
+    assert.equal(await run('window.__historyBenchmarkFullRestores'), 0, 'undo/redo restored a full project');
+    console.log('EXTENT_HISTORY', JSON.stringify({ undoMs: snapshotUndo, redoMs: snapshotRedo,
+      stages }));
+    console.log('DELETE_HISTORY', JSON.stringify({ removed, undoMs: deleteUndo, redoMs: deleteRedo,
+      stages: (await run('window.__ofmpHistoryTiming')).slice(-2) }));
     if (!process.env.OFMP_PERF_PLANE_ONLY) {
       const loadPlanet = () => planet ? open(planet) : run(`(async () => {
         const result = await desktop.openProject();

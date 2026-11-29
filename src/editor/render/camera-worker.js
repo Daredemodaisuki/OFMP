@@ -37,6 +37,7 @@ self.onmessage = ({ data }) => {
         background: false,
         externalBackground: true,
         streamSceneParts: true,
+        returnMarkup: false,
         onStage: timings && ((name, end) => {
           timings[name] = end - start;
           performance.measure(`ofmp:camera-worker-${name}`, { start, end });
