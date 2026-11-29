@@ -12,7 +12,7 @@ function rememberedTab() {
   return manualTab;
 }
 function rememberTab(key) {
-  if (!['road', 'properties', 'transform', 'layer'].includes(key)) return;
+  if (!['attributes', 'object', 'transform', 'layer'].includes(key)) return;
   manualTab = key;
   try {
     globalThis.localStorage?.setItem(MEMORY_KEY, key);
@@ -26,8 +26,26 @@ export function parkCanvasControls() {
   document.querySelector('.inspector').append(canvasPanel);
 }
 
+/** Which page owns a direct child of the inspector container. */
+function groupOf(child) {
+  if (child.matches('.object-structure-controls'))
+    return child.matches('.attribute-structure') ? 'attributes' : 'layer';
+  // Rendering settings (height, structure, line style) live with the layer.
+  if (child.matches('.layer-properties, .render-settings, .object-line-controls')) return 'layer';
+  if (child.matches('.reference-transform-panel, .object-transform-panel')) return 'transform';
+  // Editing operations and parent navigation live on the object page.
+  if (child.matches('.object-operations, .advanced-object-tools, .object-parents, .add-to-relation'))
+    return 'object';
+  // Attribute fields and road profiles stay on the attribute page so every
+  // object type exposes one predictable property page.
+  if (child.matches('.road-property-controls, .smart-road-controls, .semantic-properties'))
+    return 'attributes';
+  if (child.dataset.panel || child.matches('.smart-editor')) return child.dataset.panel || 'junction';
+  return 'attributes';
+}
+
 // Move existing controls, retaining their listeners and focus behavior.
-export function propertyTabs(container, preferred = 'road', identity = '', navigation = {}) {
+export function propertyTabs(container, preferred = 'attributes', identity = '', navigation = {}) {
   const previous = choices.get(container);
   const context = (value) => {
     if (typeof value !== 'string') return '';
@@ -57,34 +75,33 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
   // A new road-drawing session is a deliberate navigation action.  Do not
   // carry a previously selected object page into the road controls, but
   // keep the user's page after ordinary redraws of the same session.
-  if (identity.startsWith('drawing:') && preferred === 'road' && previous?.identity !== identity) selected = 'road';
+  if (identity.startsWith('drawing:') && preferred === 'attributes' && previous?.identity !== identity)
+    selected = 'attributes';
   const groups = new Map();
   for (const child of [...container.children]) {
-    let key = 'properties';
-    if (child.matches('.layer-properties')) key = 'layer';
-    else if (child.matches('.reference-transform-panel')) key = 'transform';
-    else if (child.matches('.object-transform-panel')) key = 'transform';
-    else if (child.matches('.smart-road-controls, .road-property-controls')) key = 'road';
-    else if (child.dataset.panel || child.matches('.smart-editor')) key = child.dataset.panel || 'junction';
-    else if (child.matches('.semantic-properties')) key = child.dataset.inspectorGroup==='road'?'road':'properties';
+    const key = groupOf(child);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(child);
   }
+  if (navigation.showAttributes === false) groups.delete('attributes');
   if (navigation.showTransform === false) groups.delete('transform');
   if (navigation.showLayer === false) groups.delete('layer');
-  const fixed = ['properties', ...(navigation.showTransform === false ? [] : ['transform']),
-    ...(navigation.showLayer === false ? [] : ['layer'])];
+  const fixed = [
+    ...(navigation.showAttributes === false ? [] : ['attributes']),
+    ...(navigation.showTransform === false ? [] : ['transform']),
+    ...(navigation.showLayer === false ? [] : ['layer']),
+  ];
   for (const key of fixed) {
     if (!groups.has(key) || (navigation.hasSelection === false && key !== 'layer')) groups.set(key, []);
   }
   const names = {
-    road: '道路',
-    properties: '对象',
+    attributes: navigation.attributeTitle || '属性',
+    object: '对象',
     engineering: '工程',
     railway: navigation.railwayTitle || '铁路',
     transform: '变换',
     junction: '路口',
-    layer: '图层',
+    layer: '图层/渲染',
     fill: '填充',
     tools: '工具',
   };
@@ -119,7 +136,7 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
   // pages and common pages always have the same visual order.
   const order = [
     ...(primary?.key ? [primary.key] : []),
-    'road', 'properties', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer',
+    'attributes', 'object', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer',
   ];
   for (const key of order.filter((key) => groups.has(key))) {
     const children = groups.get(key);
@@ -134,18 +151,29 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
       hint.textContent = navigation.hasSelection === false || navigation.hasSelection === undefined
         ? '选择对象以开始' : '此对象没有可设置的选项';
       pane.append(hint);
-    } else if(['road','properties'].includes(key)){
-      const card=(name,nodes)=>{if(!nodes.length)return;const box=document.createElement('details');box.className='property-section inspector-card';box.open=true;const title=document.createElement('summary');title.textContent=name;box.append(title,...nodes);pane.append(box);};
-      if(key==='properties'){
-        card('对象',children.filter(c=>!c.matches('.semantic-properties, .object-line-controls')));
-        const attrs=children.filter(c=>c.matches('.semantic-properties'));for(const c of attrs)c.querySelector('.section-heading')?.remove();card('属性',attrs);
-        pane.append(...children.filter(c=>c.matches('.object-line-controls')));
-      }else{
-        const controls=children.filter(c=>!c.matches('.semantic-properties')),sides=[];
-        for(const c of controls){sides.push(...c.querySelectorAll('.side-range-controls'));pane.append(c);}
-        const attrs=children.filter(c=>c.matches('.semantic-properties'));for(const c of attrs)c.querySelector('.section-heading')?.remove();for(const c of controls)attrs.unshift(...c.querySelectorAll('.road-attribute-controls'));card('属性',attrs);pane.append(...sides);
-      }
-    }else pane.append(...children);
+    } else if (key === 'attributes') {
+      const plain = children.filter(
+        (child) => !child.matches('.semantic-properties, .road-property-controls, .smart-road-controls, .object-structure-controls'),
+      );
+      const semantic = children.filter((child) => child.matches('.semantic-properties'));
+      for (const child of semantic) child.querySelector('.section-heading')?.remove();
+      const structure = children.filter((child) => child.matches('.object-structure-controls'));
+      const card = document.createElement('details');
+      card.className = 'property-section inspector-card';
+      card.open = true;
+      const title = document.createElement('summary');
+      title.textContent = '属性';
+      card.append(title, ...plain, ...semantic, ...structure);
+      if (card.childElementCount > 1) pane.append(card);
+      pane.append(...children.filter((child) => child.matches('.road-property-controls, .smart-road-controls')));
+    } else if (key === 'layer') {
+      // Rendering controls first, then the ordinary layer properties.
+      const rank = (child) =>
+        child.matches('.render-settings') ? 0
+          : child.matches('.object-line-controls') ? 1
+            : child.matches('.object-structure-controls') ? 2 : 3;
+      pane.append(...[...children].sort((a, b) => rank(a) - rank(b)));
+    } else pane.append(...children);
     panes.set(key, pane);
     container.append(pane);
     const button = document.createElement('button');

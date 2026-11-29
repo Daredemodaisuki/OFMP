@@ -42,8 +42,8 @@ export const COMMAND_SHORTCUTS = Object.freeze({
   stylePresetDark: ["ctrl+alt+4", "暗黑样式"],
   stylePresetBright: ["ctrl+alt+3", "明亮样式"],
   help: ["ctrl+f1", "操作指南"],
-  tabRoad: ["ctrl+r", "道路选项卡"],
-  tabProperties: ["ctrl+p", "对象属性选项卡"],
+  tabRoad: ["ctrl+r", "属性选项卡"],
+  tabProperties: ["ctrl+p", "对象选项卡"],
   tabLayer: ["ctrl+l", "图层选项卡"],
   tabEngineering: ["ctrl+e", "工程选项卡"],
   tabFill: ["ctrl+shift+f", "填充选项卡"],
@@ -67,8 +67,8 @@ export const COMMAND_DEFAULTS = Object.freeze(
   ),
 );
 export const TAB_COMMANDS = Object.freeze({
-  tabRoad: "road",
-  tabProperties: "properties",
+  tabRoad: "attributes",
+  tabProperties: "object",
   tabLayer: "layer",
   tabEngineering: "engineering",
   tabFill: "fill",

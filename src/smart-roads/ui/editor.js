@@ -143,7 +143,7 @@ export function installSmartRoadEditor({
         select([feature.id]);
         panels();
         const input = document.querySelector('[data-smart-road="sideWidth"]');
-        document.querySelector('#properties .property-tabs [data-tab="road"]')?.click();
+        document.querySelector('#properties .property-tabs [data-tab="attributes"]')?.click();
         input?.focus({ preventScroll: true });
       }
     }

@@ -4,7 +4,7 @@ import { markDetachedPartOverride } from '../../smart-roads/model/detach-part.js
 import { isTextFeature } from '../model/catalog.js';
 import { baseMinimumZoom, defaultPriority } from '../state/settings.js';
 import { category, projectCategories } from '../model/model.js';
-import { objectPropertyAllowed, resolvedTextStyle, objectVisibilityAllowed, objectLabelPriorityAllowed } from '../model/style-resolver.js';
+import { objectPropertyAllowed, resolvedTextStyle, objectVisibilityAllowed, objectLabelPriorityAllowed, lineFamily } from '../model/style-resolver.js';
 import { featureStyle } from '../render/render.js';
 import { applyCategoryStyleEdit, applyLayerStyleEdit, categoryStyleLayers } from '../model/layer-style-edit.js';
 import { isRail, isRoad } from '../model/catalog.js';
@@ -14,6 +14,20 @@ import { applyRoadProfile, roadProfile } from '../../smart-roads/model/profile.j
 import { isCustomObjectCategory } from '../model/project-catalog.js';
 const $ = (id) => document.getElementById(id);
 const intelligentRoadTypes = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary']);
+
+/**
+ * Roads and rails are rendered with structure-aware casings (bridge outlines,
+ * tunnel dashes, terminal caps), so their height/structure settings stay
+ * available in the attribute page as well as the layer/rendering page.
+ */
+export function structureAffectsRendering(project, features) {
+  const list = Array.isArray(features) ? features : [features];
+  return list.some(
+    (feature) =>
+      feature?.geometry === 'line' &&
+      ['road', 'rail'].includes(lineFamily(feature, featureStyle(project, feature))),
+  );
+}
 
 export function renderLineStyle(
   f,
@@ -94,10 +108,10 @@ export function renderLineStyle(
     $('properties').append(row);
   }
   if (f.geometry !== 'line') return;
-  const box = document.createElement('details');
-  box.className = 'property-section object-line-controls';
-  box.open = true;
-  box.innerHTML = '<summary>线路样式与区段</summary>';
+  const styleBox = document.createElement('details');
+  styleBox.className = 'property-section object-line-controls';
+  styleBox.open = true;
+  styleBox.innerHTML = '<summary>线路样式</summary>';
   const select = (key, label, options) => {
     if (
       ['startCap', 'endCap'].includes(key) &&
@@ -128,7 +142,7 @@ export function renderLineStyle(
             }),
           );
     wrap.append(input);
-    box.append(wrap);
+    styleBox.append(wrap);
   };
   select('startCap', '起点形状', [
     ['round', '圆头'],
@@ -147,60 +161,75 @@ export function renderLineStyle(
       ['hollow', '双色线'],
       ['sleepers', '横枕线'],
     ]);
-  const structureActions = document.createElement('div');
-  structureActions.className = 'button-row structure-actions';
-  for (const [kind, label, title] of [
-    ['bridge', '桥梁段', '设置桥梁段'],
-    ['tunnel', '隧道段', '设置隧道段'],
-    ['ground', '地面段', '设置地面段'],
-  ]) {
-    const button = document.createElement('button');
-    button.id = kind === 'bridge' ? 'setBridge' : kind === 'tunnel' ? 'setTunnel' : 'setGround';
-    button.textContent = label;
-    button.title = title;
-    button.setAttribute('aria-label', button.title);
-    button.onclick = () => startBridge(kind, selected.map((feature) => feature.id));
-    structureActions.append(button);
-  }
-  if (!mobile) box.append(structureActions);
-  const list = document.createElement('div');
-  list.className = 'span-list';
-  for (const [index, span] of (f.spans || []).entries()) {
-    const row = document.createElement('div');
-    const label = document.createElement('span');
-    label.textContent =
-      (span.kind === 'tunnel' ? '隧道' : span.kind === 'ground' ? '地面' : '桥梁') + ' ' + (index + 1);
-    const level = document.createElement('input');
-    level.type = 'number';
-    level.min = '-20';
-    level.max = '20';
-    level.step = '1';
-    level.title = '该区段的高度层级';
-    level.setAttribute('aria-label', `${label.textContent}高度层级`);
-    level.value = String(span.level ?? (span.kind === 'bridge' ? 1 : span.kind === 'tunnel' ? -1 : 0));
-    level.onchange = () => {
-      if (!level.checkValidity()) return;
-      edit(() => {
-        span.level = Number(level.value);
-      }, '修改道路区段高度层级');
-    };
-    const remove = document.createElement('button');
-    remove.textContent = '删除区段';
-  remove.dataset.mobileHide = '';
-    remove.dataset.removeSpan = span.id;
-    remove.onclick = () => edit(() => removeStructureSpan(f, span.id));
-    row.append(label, level, remove);
-    list.append(row);
-  }
-  box.append(list);
-  const clear = document.createElement('button');
-  clear.id = 'clearBridges';
-  clear.textContent = '清除全部区段';
-  clear.dataset.mobileHide = '';
-  clear.disabled = !f.spans?.length;
-  clear.onclick = () => edit(() => chosen().forEach((g) => clearStructure(g)));
-  box.append(clear);
-  $('properties').append(box);
+  if (styleBox.querySelector('label')) $('properties').append(styleBox);
+  // Bridge/tunnel sections belong to the rendering page. For roads and rails
+  // they also stay on the attribute page, because their structure changes the
+  // visible casing and junction treatment; both copies edit the same spans.
+  const buildStructureBox = (withIds = true) => {
+    const box = document.createElement('details');
+    box.className = 'property-section object-structure-controls';
+    box.open = true;
+    box.innerHTML = '<summary>桥隧区段</summary>';
+    const structureActions = document.createElement('div');
+    structureActions.className = 'button-row structure-actions';
+    for (const [kind, label, title] of [
+      ['bridge', '桥梁段', '设置桥梁段'],
+      ['tunnel', '隧道段', '设置隧道段'],
+      ['ground', '地面段', '设置地面段'],
+    ]) {
+      const button = document.createElement('button');
+      if (withIds) button.id = kind === 'bridge' ? 'setBridge' : kind === 'tunnel' ? 'setTunnel' : 'setGround';
+      button.textContent = label;
+      button.title = title;
+      button.setAttribute('aria-label', button.title);
+      button.onclick = () => startBridge(kind, selected.map((feature) => feature.id));
+      structureActions.append(button);
+    }
+    if (!mobile) box.append(structureActions);
+    const list = document.createElement('div');
+    list.className = 'span-list';
+    for (const [index, span] of (f.spans || []).entries()) {
+      const row = document.createElement('div');
+      const label = document.createElement('span');
+      label.textContent =
+        (span.kind === 'tunnel' ? '隧道' : span.kind === 'ground' ? '地面' : '桥梁') + ' ' + (index + 1);
+      const level = document.createElement('input');
+      level.type = 'number';
+      level.min = '-20';
+      level.max = '20';
+      level.step = '1';
+      level.title = '该区段的高度层级';
+      level.setAttribute('aria-label', `${label.textContent}高度层级`);
+      level.value = String(span.level ?? (span.kind === 'bridge' ? 1 : span.kind === 'tunnel' ? -1 : 0));
+      level.onchange = () => {
+        if (!level.checkValidity()) return;
+        edit(() => {
+          span.level = Number(level.value);
+        }, '修改道路区段高度层级');
+      };
+      const remove = document.createElement('button');
+      remove.textContent = '删除区段';
+      remove.dataset.mobileHide = '';
+      remove.dataset.removeSpan = span.id;
+      remove.onclick = () => edit(() => removeStructureSpan(f, span.id));
+      row.append(label, level, remove);
+      list.append(row);
+    }
+    box.append(list);
+    const clear = document.createElement('button');
+    if (withIds) clear.id = 'clearBridges';
+    clear.textContent = '清除全部区段';
+    clear.dataset.mobileHide = '';
+    clear.disabled = !f.spans?.length;
+    clear.onclick = () => edit(() => chosen().forEach((g) => clearStructure(g)));
+    box.append(clear);
+    return box;
+  };
+  const structureSensitive = structureAffectsRendering(project, selected);
+  const attributeStructure = buildStructureBox(true);
+  attributeStructure.classList.toggle('attribute-structure', structureSensitive);
+  $('properties').append(attributeStructure);
+  if (structureSensitive && !mobile) $('properties').append(buildStructureBox(false));
 }
 export function renderDefaults({
   project,

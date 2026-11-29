@@ -1,0 +1,201 @@
+// Inspector layout regression: tab groups, pills, collapsed sections, parent
+// jumps, and the two-way sync for height/structure rendering settings.
+const { app } = require('electron'),
+  fs = require('node:fs/promises'),
+  path = require('node:path'),
+  assert = require('node:assert/strict');
+const root = require('../helpers/project-root.cjs'),
+  { createNativeInput } = require('../helpers/desktop-native-input.cjs');
+const output = path.join(root, '.desktop-test', 'inspector-layout-' + Date.now());
+app.setName('ofmp-inspector-layout-' + process.pid);
+app.setPath('userData', path.join(output, 'profile'));
+const timer = setTimeout(() => app.exit(2), 240000);
+app.on('browser-window-created', (_, win) =>
+  win.webContents.once('did-finish-load', async () => {
+    if (!win.webContents.getURL().includes('index.html')) return;
+    const wc = win.webContents,
+      run = (code) => wc.executeJavaScript(code),
+      wait = (ms = 220) => new Promise((resolve) => setTimeout(resolve, ms)),
+      results = [];
+    wc.on('console-message', (event) => {
+      if (event.level === 'error' || event.level >= 3) console.error('Renderer:', event.message);
+    });
+    try {
+      await fs.mkdir(output, { recursive: true });
+      win.setSize(1500, 1000);
+      wc.focus();
+      const input = await createNativeInput(wc);
+      const test = async (name, task) => {
+        try {
+          await task();
+          results.push({ name, pass: true });
+        } catch (e) {
+          results.push({ name, pass: false, error: e.stack });
+        }
+        console.log(JSON.stringify(results.at(-1)));
+      };
+      const clickAt = async (x, y) => {
+        const point = await run(
+          `(()=>{const q=new DOMPoint(${x},${y}).matrixTransform(document.getElementById('map').getScreenCTM());return{x:q.x,y:q.y}})()`,
+        );
+        await input.click(point);
+        await wait();
+      };
+      const load = async (kind, relation = false) => {
+        await run(
+          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const{createRelation}=await import('./src/editor/relation/commands.js');const p=createProject();p.extent={width:1000,height:800};const line=addFeature(p,${JSON.stringify(kind)},[{x:100,y:400},{x:500,y:400},{x:900,y:400}],{name:'测试对象'});${
+            relation
+              ? `createRelation(p,{tags:{type:'route'},name:'测试线路',members:[{type:'way',ref:line.id,role:''}]});`
+              : ''
+          }await __ofmpLoadProjectForTest(p)})()`,
+        );
+        await wait();
+        await clickAt(500, 400);
+      };
+      const tabState = () => run(
+        `(()=>({keys:[...document.querySelectorAll('#properties > .property-tabs > button[data-tab]')].map(b=>b.dataset.tab),labels:[...document.querySelectorAll('#properties > .property-tabs > button[data-tab]')].map(b=>b.textContent),active:document.querySelector('#properties > .property-tabs button.active')?.dataset.tab,badge:document.querySelector('#properties .property-tab-badge')?.textContent}))()`,
+      );
+      await wait();
+
+      await load('street', true);
+      await test('first-tab-uses-group-name-with-geometry-pill', async () => {
+        const state = await tabState();
+        assert.equal(state.labels[0], '道路', JSON.stringify(state));
+        assert.equal(state.badge, '线', JSON.stringify(state));
+        assert.ok(state.keys.includes('layer') && state.labels.includes('图层/渲染'), JSON.stringify(state));
+      });
+      await test('operations-use-one-collapsed-section', async () => {
+        const state = await run(
+          `(()=>{const s=document.querySelector('#properties > .property-tab-pane[data-tab="object"] .object-operations');return{summary:s?.querySelector('summary')?.textContent,actions:[...s?.querySelectorAll('[data-geometry-action]')||[]].map(b=>b.dataset.geometryAction)}})()`,
+        );
+        assert.equal(state.summary, '操作', JSON.stringify(state));
+        assert.ok(state.actions.includes('simplify') && state.actions.includes('smooth'), JSON.stringify(state));
+      });
+      await test('parent-section-holds-list-and-add-button', async () => {
+        const state = await run(
+          `(()=>{const s=document.querySelector('#properties .object-parents');const row=s?.querySelector('.object-parent-list li');return{heading:s?.querySelector('summary')?.textContent,rows:s?.querySelectorAll('.object-parent-list li').length,pill:row?.querySelector('.relation-row-pill')?.textContent,color:row?.querySelector('.relation-row-pill')?.style.getPropertyValue('--relation-color'),jump:row?.querySelector('button')?.textContent,add:s?.querySelector('.add-to-relation button')?.textContent}})()`,
+        );
+        assert.ok(
+          state.heading === '父对象' && state.rows === 1 && state.pill === '线路' &&
+            state.color === '#d9480f' && state.jump === '>' && state.add === '添加到关系…',
+          JSON.stringify(state),
+        );
+      });
+      await test('parent-jump-lands-on-first-tab', async () => {
+        await run(`(()=>{document.querySelector('#properties .object-parents button').click()})()`);
+        await wait();
+        const state = await tabState();
+        assert.equal(state.active, state.keys[0], JSON.stringify(state));
+        assert.ok(!['object', 'layer'].includes(state.active), JSON.stringify(state));
+      });
+      await test('height-syncs-between-layer-and-attribute-pages', async () => {
+        await load('street', true);
+        const forward = await run(
+          `(async()=>{const mirror=document.querySelector('#properties > .property-tab-pane[data-tab="layer"] .render-settings input[type=number]');mirror.value='3';mirror.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,50));const v=document.querySelector('#featureLevel')?.value;if(v==='3')return v;}return document.querySelector('#featureLevel')?.value??'missing'})()`,
+        );
+        assert.equal(forward, '3');
+        const backward = await run(
+          `(async()=>{const source=document.querySelector('#featureLevel');source.value='2';source.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,50));const v=document.querySelector('#properties > .property-tab-pane[data-tab="layer"] .render-settings input[type=number]')?.value;if(v==='2')return v;}return document.querySelector('#properties > .property-tab-pane[data-tab="layer"] .render-settings input[type=number]')?.value??'missing'})()`,
+        );
+        assert.equal(backward, '2');
+      });
+
+      await load('street', false);
+      await test('without-parents-only-the-add-button-is-shown', async () => {
+        const state = await run(
+          `(()=>{const s=document.querySelector('#properties .object-parents');return{exists:!!s,rows:s?.querySelectorAll('.object-parent-list li').length,add:s?.querySelector('.add-to-relation button')?.textContent}})()`,
+        );
+        assert.ok(state.exists && state.rows === 0 && state.add === '添加到关系…', JSON.stringify(state));
+      });
+      await load('primary', false);
+      await test('smart-road-uses-smart-relation-pill', async () => {
+        const state = await tabState();
+        assert.equal(state.badge, '智能关系', JSON.stringify(state));
+      });
+      await test('smart-part-uses-geometry-pill-with-smart-parent-row', async () => {
+        await run(
+          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const p=createProject();p.extent={width:1000,height:800};const parent=addFeature(p,'primary',[{x:100,y:400},{x:900,y:400}],{name:'智能主路'});parent.extensions={...(parent.extensions||{}),smartRoad:{enabled:true}};const part=addFeature(p,'street',[{x:100,y:500},{x:900,y:500}],{name:'辅路'});part.extensions={...(part.extensions||{}),smartPart:{parent:parent.id,category:'street',band:'side-right',role:'side',offset:10,sourceFrom:0,sourceTo:1,runtime:3,materialized:true}};await __ofmpLoadProjectForTest(p);await __ofmpSelectFeatureForTest(part.id)})()`,
+        );
+        await wait();
+        const state = await run(
+          `(()=>{const row=document.querySelector('#properties .object-parents .object-parent-list li');return{badge:document.querySelector('#properties .property-tab-badge')?.textContent,pill:row?.querySelector('.relation-row-pill')?.textContent,color:row?.querySelector('.relation-row-pill')?.style.getPropertyValue('--relation-color'),name:row?.querySelector('.object-parent-name')?.textContent}})()`,
+        );
+        assert.equal(state.badge, '线', JSON.stringify(state));
+        assert.ok(
+          state.pill === '智能关系' && state.color === '#0ca678' && state.name.includes('智能主路'),
+          JSON.stringify(state),
+        );
+      });
+      await test('administrative-place-finds-parent-without-label-member', async () => {
+        await run(
+          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const{createRelation}=await import('./src/editor/relation/commands.js');const p=createProject();p.extent={width:1000,height:800};const place=addFeature(p,'label_city',[{x:500,y:400}],{name:'华夏'});const boundary=addFeature(p,'boundary_county',[{x:200,y:200},{x:800,y:200},{x:800,y:700},{x:200,y:700}],{name:'华夏边界'});createRelation(p,{tags:{type:'boundary',boundary:'administrative',admin_level:'6'},name:'华夏',members:[{type:'way',ref:boundary.id,role:'outer'}],extensions:{administrative:{placeId:place.id}}});await __ofmpLoadProjectForTest(p);await __ofmpSelectFeatureForTest(place.id)})()`,
+        );
+        await wait();
+        const state = await run(
+          `(()=>{const row=document.querySelector('#properties .object-parents .object-parent-list li');return{pill:row?.querySelector('.relation-row-pill')?.textContent,color:row?.querySelector('.relation-row-pill')?.style.getPropertyValue('--relation-color'),name:row?.querySelector('.object-parent-name')?.textContent,jump:row?.querySelector('button')?.textContent}})()`,
+        );
+        assert.ok(
+          state.pill === '边界' && state.color === '#8a5a8f' && state.name === '华夏' && state.jump === '>',
+          JSON.stringify(state),
+        );
+      });
+
+      const ids = await run(
+        `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const{createRelation}=await import('./src/editor/relation/commands.js');const p=createProject();p.extent={width:1000,height:800};const water=addFeature(p,'water',[{x:300,y:300},{x:700,y:300},{x:700,y:600},{x:300,y:600}],{name:'测试湖'});const child=createRelation(p,{tags:{type:'multipolygon',natural:'water'},name:'测试湖面',members:[{type:'way',ref:water.id,role:'outer'}]});const parent=createRelation(p,{tags:{type:'route'},name:'父线路',members:[{type:'relation',ref:child.id,role:''}]});await __ofmpLoadProjectForTest(p);window.__auditRelations={water:water.id,child:child.id,parent:parent.id};window.__ofmpSelectRelationForTest(child.id);return window.__auditRelations})()`,
+      );
+      await wait();
+      await test('relation-panel-uses-tabs-without-extra-head-badge', async () => {
+        const state = await run(
+          `(()=>({labels:[...document.querySelectorAll('#properties > .property-tabs > button[data-tab]')].map(b=>b.textContent),badge:document.querySelector('#properties .property-tab-badge')?.textContent,head:!!document.querySelector('#properties .relation-inspector-head'),actions:document.querySelector('#properties .relation-actions summary')?.textContent,edit:!!document.querySelector('#properties [data-inspector-edit]'),members:document.querySelector('#properties .relation-member-section summary')?.textContent}))()`,
+        );
+        assert.equal(state.labels[0], '水系', JSON.stringify(state));
+        assert.equal(state.badge, '复合面', JSON.stringify(state));
+        assert.ok(!state.head, JSON.stringify(state));
+        assert.ok(state.actions === '操作' && state.edit, JSON.stringify(state));
+        assert.ok(state.members.startsWith('成员（1'), JSON.stringify(state));
+      });
+      await test('relation-member-rows-are-pilled-lists-with-jumps', async () => {
+        const state = await run(
+          `(()=>{const row=document.querySelector('#properties .relation-member-list li');const pill=row?.querySelector('.relation-row-pill');return{pill:pill?.textContent,color:pill?.style.getPropertyValue('--relation-color'),background:pill?getComputedStyle(pill).backgroundColor:null,jump:row?.querySelector('button')?.textContent}})()`,
+        );
+        assert.equal(state.pill, '面', JSON.stringify(state));
+        assert.equal(state.color, '#7048e8', JSON.stringify(state));
+        assert.ok(['transparent', 'rgba(0, 0, 0, 0)'].includes(state.background), JSON.stringify(state));
+        assert.equal(state.jump, '>', JSON.stringify(state));
+        await run(`(()=>{document.querySelector('#properties .relation-member-list button').click()})()`);
+        await wait();
+        const after = await tabState();
+        assert.equal(after.badge, '面', JSON.stringify(after));
+        assert.equal(after.labels[0], '水系', JSON.stringify(after));
+      });
+      await wait();
+      await run(`window.__ofmpSelectRelationForTest(window.__auditRelations.child)`);
+      await wait();
+      await test('relation-parent-section-is-pilled-list-with-jump', async () => {
+        const state = await run(
+          `(()=>{const s=document.querySelector('#properties .relation-parents-section');const row=s?.querySelector('.relation-parent-list li');return{summary:s?.querySelector('summary')?.textContent,pill:row?.querySelector('.relation-row-pill')?.textContent,color:row?.querySelector('.relation-row-pill')?.style.getPropertyValue('--relation-color'),name:row?.querySelector('.relation-member-name')?.textContent,jump:row?.querySelector('button')?.textContent}})()`,
+        );
+        assert.ok(
+          state.summary === '父关系' && state.pill === '线路' && state.color === '#d9480f' &&
+            state.name === '父线路' && state.jump === '>',
+          JSON.stringify(state),
+        );
+        await run(`(()=>{document.querySelector('#properties .relation-parents-section button').click()})()`);
+        await wait();
+        const after = await tabState();
+        assert.equal(after.badge, '线路', JSON.stringify(after));
+      });
+
+      await fs.writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
+      const failed = results.filter((item) => !item.pass);
+      console.log(JSON.stringify({ output, passed: results.length - failed.length, failed: failed.length }));
+      clearTimeout(timer);
+      app.exit(failed.length ? 1 : 0);
+    } catch (e) {
+      console.error(e);
+      clearTimeout(timer);
+      app.exit(2);
+    }
+  }),
+);
+require('../../electron/main.cjs');

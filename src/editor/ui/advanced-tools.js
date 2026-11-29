@@ -919,6 +919,10 @@ export function installAdvanced(api) {
   function controls() {
     const fs = selected();
     if (!fs.length) return;
+    const section = document.createElement('details');
+    section.className = 'property-section object-operations';
+    section.open = true;
+    section.innerHTML = '<summary>操作</summary>';
     const container = document.createElement('div');
     container.className = 'advanced-object-tools button-row';
     for (const [action, label, enabled] of [
@@ -934,7 +938,9 @@ export function installAdvanced(api) {
       b.onclick = () => api.command(action);
       container.append(b);
     }
-    $('properties').append(container);
+    if (!container.childElementCount) return;
+    section.append(container);
+    $('properties').append(section);
   }
   return {
     toolKey,

@@ -23,31 +23,20 @@ import { buildRelationIndex, relationCycles } from '../relation/index.js';
 import { orderMembersByConnectivity, setRestrictionSlots } from '../relation/tools.js';
 import { validateRelation } from '../relation/validate.js';
 import { relationLocked } from '../render/relation.js';
+import {
+  featureKind,
+  geometryKind,
+  relationKind,
+  relationTypeLabel,
+  relationTypeColor,
+  RELATION_KIND_LABELS,
+} from '../model/entity-kind.js';
 
-const TYPE_LABELS = {
-  multipolygon: '多面',
-  boundary: '边界',
-  route: '线路',
-  route_master: '线路总表',
-  restriction: '转向限制',
-  public_transport: '站点组',
-  associatedStreet: '地址关联',
-  'administrative-boundary': '行政边界',
-};
 const CREATE_TYPES = [
   'multipolygon', 'boundary', 'route', 'restriction', 'public_transport', 'associatedStreet',
 ];
-const TYPE_COLORS = {
-  multipolygon: '#3b7dd8',
-  boundary: '#8a5a8f',
-  'administrative-boundary': '#8a5a8f',
-  route: '#d9480f',
-  restriction: '#c92a2a',
-};
 
-const typeLabel = (type) => TYPE_LABELS[type] || type || '关系';
-export const relationTypeLabel = typeLabel;
-export const relationTypeColor = (type) => TYPE_COLORS[type] || '#6b7280';
+const typeLabel = relationTypeLabel;
 const shortId = (id) => String(id || '').slice(0, 8);
 const featureOf = (project, id) => (project?.features || []).find((feature) => feature.id === id) || null;
 
@@ -161,6 +150,59 @@ function parentsMarkup(project, relation) {
     }).join('')}</div></div>`;
 }
 
+const rowPill = (label, color) =>
+  `<span class="relation-row-pill" style="--relation-color:${esc(color)}">${esc(label)}</span>`;
+/** A member row pill always describes that member's own entity kind. */
+function memberPill(project, member) {
+  if (member.type === 'relation') {
+    const relation = (project?.relations || []).find((item) => item.id === memberId(member));
+    return relationKind(relation && relationTypeOf(relation));
+  }
+  const id = memberId(member);
+  const feature = member.type === 'way'
+    ? featureOf(project, id)
+    : (project?.features || []).find((item) => item.geometry === 'point' && item.nodes?.[0] === id);
+  return feature
+    ? featureKind(feature)
+    : geometryKind(member.type === 'node' ? 'point' : 'line');
+}
+
+/** Inspector member rows: every member is a jump target. */
+function inspectorMembersMarkup(project, members) {
+  const rows = members.map((member, index) => {
+    const pill = memberPill(project, member);
+    return `<li>
+      ${rowPill(pill.label, pill.color)}
+      <span class="relation-member-name">${esc(memberLabel(project, member))}${member.role ? ` · ${esc(member.role)}` : ''}</span>
+      <button type="button" data-inspector-member="${index}" title="转到" aria-label="转到 ${esc(memberLabel(project, member))}">></button>
+    </li>`;
+  }).join('');
+  return `<details class="property-section relation-member-section" open>
+    <summary>成员（${members.length}）</summary>
+    <ul class="relation-member-list">${rows || '<li class="relation-empty">暂无成员</li>'}</ul>
+  </details>`;
+}
+
+/** Inspector parent rows use each parent relation's own type pill. */
+function inspectorParentsMarkup(project, relation) {
+  const parents = [...buildRelationIndex(project).parentsOf(relation.id)];
+  if (!parents.length) return '';
+  const rows = parents.map((id) => {
+    const parent = (project?.relations || []).find((item) => item.id === id);
+    const pill = relationKind(parent && relationTypeOf(parent));
+    const name = parent?.name || pill.label;
+    return `<li>
+      ${rowPill(pill.label, pill.color)}
+      <span class="relation-member-name">${esc(name)}</span>
+      <button type="button" data-inspector-parent="${esc(id)}" title="转到" aria-label="转到 ${esc(name)}">></button>
+    </li>`;
+  }).join('');
+  return `<details class="property-section relation-parents-section" open>
+    <summary>父关系</summary>
+    <ul class="relation-parent-list">${rows}</ul>
+  </details>`;
+}
+
 function editorMarkup(project, relation) {
   if (!relation) return '<p class="relation-empty">还没有关系。选择对象后点击“新建”。</p>';
   const type = relationTypeOf(relation);
@@ -170,7 +212,7 @@ function editorMarkup(project, relation) {
   const members = relationMembers(project, relation);
   const issues = validateRelation(project, relation);
   return `<div class="relation-editor-head">
-      <span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>
+      <span class="relation-type-badge" style="--relation-color:${esc(relationTypeColor(type))}">${esc(typeLabel(type))}</span>
       <label>名称<input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名" ${locked ? 'disabled' : ''}></label>
       <button type="button" data-relation-style ${locked ? 'disabled' : ''}>关系样式…</button>
       <button type="button" data-delete-relation ${locked ? 'disabled' : ''}>删除关系</button>
@@ -207,7 +249,7 @@ function listMarkup(project, relations, currentId, query) {
     }
     const errors = issues.filter((issue) => issue.severity === 'error').length;
     return `<button type="button" class="relation-row ${relation.id === currentId ? 'active' : ''}" data-relation-row="${esc(relation.id)}">
-      <span class="relation-type-dot" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}"></span>
+      <span class="relation-type-dot" style="--relation-color:${esc(relationTypeColor(type))}"></span>
       <strong>${esc(relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type))}</strong>
       <span class="relation-row-meta">${members.length} 成员${errors ? ` · ${errors} 错误` : ''}</span>
     </button>`;
@@ -252,6 +294,19 @@ function installStyles() {
     .relation-ok { margin: 0; opacity: .7; }
     .relation-empty { opacity: .7; }
     .relation-parents { display: flex; gap: 6px; flex-wrap: wrap; }
+    .relation-row-pill {
+      flex: 0 0 auto; padding: 0 7px; border: 1px solid var(--relation-color, #6b7280);
+      border-radius: 999px; background: transparent; color: var(--relation-color, #6b7280);
+      font-size: 11px; line-height: 1.5; white-space: nowrap;
+    }
+    .relation-member-list, .relation-parent-list {
+      display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none;
+    }
+    .relation-member-list li, .relation-parent-list li { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .relation-member-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .relation-member-list li > button, .relation-parent-list li > button {
+      flex: 0 0 auto; width: auto; min-width: 22px; padding: 0 6px;
+    }
     .relation-inspector .relation-section { margin-top: 8px; }
     .relation-inspector-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .relation-inspector-head .relation-row-meta { margin: 0; }
@@ -301,7 +356,7 @@ export function installRelationPanel(deps) {
     const filter = dialog.querySelector('[data-relation-filter]');
     if (filter) {
       const present = [...new Set(relations.map((relation) => relationTypeOf(relation)).filter(Boolean))];
-      const known = [...CREATE_TYPES, ...Object.keys(TYPE_LABELS).filter((type) => !CREATE_TYPES.includes(type))];
+      const known = [...CREATE_TYPES, ...Object.keys(RELATION_KIND_LABELS).filter((type) => !CREATE_TYPES.includes(type))];
       const types = [...new Set([...known.filter((type) => present.includes(type)),
         ...present.filter((type) => !known.includes(type))])];
       const signature = types.join('|');
@@ -556,7 +611,8 @@ export function installRelationPanel(deps) {
     const issues = validateRelation(p, relation);
     const notes = `${legacy ? '<p class="relation-note">旧行政关系由行政工具维护，成员由地名和边界派生，不能直接编辑。</p>' : ''}${locked ? '<p class="relation-note">该关系所在图层已锁定，只能查看。</p>' : ''}`;
     const title = relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type);
-    const badge = `<span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>`;
+    const color = relationTypeColor(type);
+    const badge = `<span class="relation-type-badge" style="--relation-color:${esc(color)}">${esc(typeLabel(type))}</span>`;
     const meta = `<p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}${locked ? ' · 已锁定' : ''}</p>`;
     const actions = `<div class="relation-inspector-actions">
         <button type="button" data-inspector-edit>编辑关系…</button>
@@ -568,6 +624,9 @@ export function installRelationPanel(deps) {
         <ul class="relation-issues">${members.map((member) =>
           `<li>${esc(member.type)} · ${esc(memberLabel(p, member))}${member.role ? ` · ${esc(member.role)}` : ''}</li>`).join('') || '<li>暂无成员</li>'}</ul>
       </div>`;
+    const memberRows = inspectorMembersMarkup(p, members);
+    const parentRows = inspectorParentsMarkup(p, relation);
+    const inspectorActions = `<details class="property-section relation-actions" open><summary>操作</summary>${actions}</details>`;
     const validation = `<div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>`;
     const nameField = `<label class="name-generator-field relation-name-field">名称<span class="name-generator-input-wrap"><input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名" ${locked ? 'disabled' : ''}></span></label>`;
     if (!tabs) {
@@ -580,9 +639,8 @@ export function installRelationPanel(deps) {
         <div class="relation-primary" data-panel="relation">
           ${notes}${nameField}${tagsMarkup(relation, readOnly)}
         </div>
-        <div class="relation-object" data-panel="properties">
-          <div class="relation-inspector-head">${badge}${meta}</div>
-          ${actions}${memberList}${validation}${parentsMarkup(p, relation)}
+        <div class="relation-object" data-panel="object">
+          ${inspectorActions}${memberRows}${validation}${parentRows}
         </div>`;
     }
     const stillSelected = () => deps.getSelectedRelationIds().includes(relation.id);
@@ -602,6 +660,14 @@ export function installRelationPanel(deps) {
         commitTags(container, relation.id);
         return;
       }
+      if (button.dataset.inspectorMember !== undefined) {
+        const member = members[Number(button.dataset.inspectorMember)];
+        if (!member) return;
+        if (member.type === 'relation') return deps.setSelectedRelations([memberId(member)]);
+        return deps.setSelectedFeatures(memberFeatureIds(p, [member]));
+      }
+      if (button.dataset.inspectorParent !== undefined)
+        return deps.setSelectedRelations([button.dataset.inspectorParent]);
       if (button.dataset.inspectorEdit !== undefined) return open(relation.id);
       if (button.dataset.inspectorMembers !== undefined)
         return deps.setSelectedFeatures(memberFeatureIds(p, members));
