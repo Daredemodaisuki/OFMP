@@ -16,9 +16,12 @@ export async function rasterPreviewBlob(data, size, options = {}) {
   if (!options.force && ratio === 1) return null;
   // `fetch(data:)` decodes straight into a Blob. Avoid an enormous transient
   // UTF-16 atob string and the copied Uint8Array for every SVG preview.
-  const response = await fetch(data);
-  if (!response.ok) throw Error('无法读取图片预览源');
-  const blob = await response.blob();
+  let blob = data;
+  if (!(blob instanceof Blob)) {
+    const response = await fetch(data);
+    if (!response.ok) throw Error('无法读取图片预览源');
+    blob = await response.blob();
+  }
   const bitmap = await createImageBitmap(blob, {
     resizeWidth: Math.max(1, Math.round(size.width * ratio)),
     resizeHeight: Math.max(1, Math.round(size.height * ratio)),

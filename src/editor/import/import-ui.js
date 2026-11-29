@@ -88,7 +88,8 @@ export function installImport({ getProject, getView = () => ({ x: 0, y: 0, w: 0,
   let pending = null,
     source = 'px',
     world = 'm';
-  if (document.documentElement.classList.contains('android-editor')) {
+  const mobile = document.documentElement.classList.contains('android-editor');
+  if (mobile) {
     const dialog = $('importDialog');
     const heading = dialog.querySelector('.dialog-heading');
     const confirm = $('confirmImport');
@@ -103,6 +104,17 @@ export function installImport({ getProject, getView = () => ({ x: 0, y: 0, w: 0,
     actions.append(cancel, confirm);
     dialog.classList.add('android-compact-form');
     dialog.append(content, actions);
+  }
+  async function openMobileRaster(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const size = await imageSize(url);
+      const previewData = await rasterPreview(file, size, { maxDimension: 2048, maxPixels: 4e6 });
+      pending = { file, name: file.name, size, previewData };
+      show();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
   async function openDataRaw(data, name) {
     const size = await imageSize(data);
@@ -202,7 +214,8 @@ export function installImport({ getProject, getView = () => ({ x: 0, y: 0, w: 0,
           return;
         }
         await importRasterTIFF(file.name, encoded);
-      } else await openData(await readData(file), file.name);
+      } else if (mobile) await runProgress('读取图片', () => openMobileRaster(file));
+      else await openData(await readData(file), file.name);
     } catch (error) {
       notify('导入失败：' + error.message);
     }
@@ -283,7 +296,7 @@ export function installImport({ getProject, getView = () => ({ x: 0, y: 0, w: 0,
       try {
         if (!pending) return;
         const target = pending;
-        const { size, doc, data, name, geo, widthM, heightM } = target,
+        const { size, doc, name, geo, widthM, heightM } = target,
           n = +$('importScale').value;
         if (!geo && (!Number.isFinite(n) || n <= 0)) throw Error('比例必须大于 0');
         const factor = doc
@@ -330,6 +343,7 @@ export function installImport({ getProject, getView = () => ({ x: 0, y: 0, w: 0,
           }
         }
         await update(20, '创建素材与图层');
+        const data = target.file ? await readData(target.file) : target.data;
         if (pending !== target || (!target.automatic && !$('importDialog').open)) return;
         const ok = edit(() => {
           const p = getProject(),

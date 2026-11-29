@@ -9277,10 +9277,12 @@ function installAndroidChrome() {
   sidebars.refreshMobile();
 }
 async function saveAndroidLibraryProject(copy = false) {
-  const data = roadMetricsForSave(project);
+  const owner = project, savedRevision = contentRevision;
+  const data = roadMetricsForSave(owner);
   const document = copy ? { ...data, id: crypto.randomUUID(), name: data.name + t(' 副本') } : data;
   await startScreen.save(document, JSON.stringify(document), androidThumbnail(data));
   if (copy) { notify('已创建副本'); return; }
+  if (project !== owner || contentRevision !== savedRevision) return;
   dirty = false;
   await window.desktop?.clearRecovery?.();
 }

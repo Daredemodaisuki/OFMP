@@ -39,12 +39,13 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import org.json.JSONObject;
@@ -64,8 +65,17 @@ public final class EditorActivity extends Activity {
     private Request pendingDocument;
     private Request pendingGallery;
     private ValueCallback<Uri[]> importCallback;
-    private String proposedToken, proposedProject;
-    private Uri proposedUri;
+    private volatile OpenDocument proposedDocument;
+    private volatile String recoveryToken;
+    // Accessed only by the serial file executor.
+    private String recoveryUpload;
+    private FileOutputStream recoveryOutput;
+    private static final class OpenDocument {
+        final String token = java.util.UUID.randomUUID().toString();
+        final Uri uri;
+        final boolean writable;
+        OpenDocument(Uri uri, boolean writable) { this.uri = uri; this.writable = writable; }
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -109,6 +119,21 @@ public final class EditorActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!trusted(uri)) return denied();
+                String draftToken = recoveryToken;
+                if (draftToken != null && "GET".equals(request.getMethod()) &&
+                    ("/project-recovery/" + draftToken).equals(uri.getPath())) {
+                    try { return projectResponse(recovery().openRead()); }
+                    catch (Exception ignored) { return denied(); }
+                }
+                OpenDocument document = proposedDocument;
+                if (document != null && request.getMethod().equals("GET") &&
+                    ("/project-document/" + document.token).equals(uri.getPath())) {
+                    try {
+                        InputStream stream = getContentResolver().openInputStream(document.uri);
+                        if (stream != null) return projectResponse(stream);
+                    } catch (Exception ignored) { }
+                    return denied();
+                }
                 String asset = uri.getPath().substring(1);
                 if (!asset.equals("index.html") && !asset.startsWith("src/") && !asset.startsWith("assets/")) return denied();
                 for (String part : asset.split("/")) if (part.equals("..") || part.equals(".")) return denied();
@@ -165,6 +190,9 @@ public final class EditorActivity extends Activity {
     }
 
     private void disposeEditor() {
+        proposedDocument = null;
+        recoveryToken = null;
+        io.execute(this::abortRecoveryUpload);
         if (channel != null) channel.close();
         channel = null;
         if (web != null) {
@@ -278,15 +306,16 @@ public final class EditorActivity extends Activity {
                 pick(request, new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"));
                 break;
             case "opened":
-                if (request.args.optString("token").equals(proposedToken)) {
-                    if (!proposedProject.isEmpty()) {
+                OpenDocument document = proposedDocument;
+                if (document != null && request.args.optString("token").equals(document.token)) {
+                    String projectId = request.args.optString("projectId");
+                    if (projectId.matches("[\\w-]{1,100}")) {
                         android.content.SharedPreferences.Editor files = getPreferences(MODE_PRIVATE).edit();
-                        if (proposedUri == null) files.remove(proposedProject);
-                        else files.putString(proposedProject, proposedUri.toString());
+                        if (!document.writable) files.remove(projectId);
+                        else files.putString(projectId, document.uri.toString());
                         files.apply();
                     }
-                    proposedToken = proposedProject = null;
-                    proposedUri = null;
+                    proposedDocument = null;
                 }
                 request.reply(true, null);
                 break;
@@ -304,22 +333,50 @@ public final class EditorActivity extends Activity {
                     requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, GALLERY_PERMISSION);
                 } else writeGallery(request);
                 break;
-            case "autosave": submit(request, () -> {
-                AtomicFile recovery = recovery();
-                FileOutputStream stream = recovery.startWrite();
+            case "beginAutosave": submit(request, () -> {
+                abortRecoveryUpload();
+                recoveryOutput = new FileOutputStream(recoveryStagingFile());
+                recoveryUpload = java.util.UUID.randomUUID().toString();
+                return recoveryUpload;
+            }); break;
+            case "appendAutosave": submit(request, () -> {
+                requireRecoveryUpload(request);
                 try {
-                    stream.write(request.args.getString("data").getBytes(StandardCharsets.UTF_8));
-                    recovery.finishWrite(stream);
-                } catch (Exception e) { recovery.failWrite(stream); throw e; }
+                    String chunk = request.args.getString("chunk");
+                    if (chunk.length() > 512 * 1024) throw new IllegalArgumentException("Invalid recovery chunk");
+                    recoveryOutput.write(chunk.getBytes(StandardCharsets.UTF_8));
+                } catch (Exception error) { abortRecoveryUpload(); throw error; }
+                return true;
+            }); break;
+            case "finishAutosave": submit(request, () -> {
+                requireRecoveryUpload(request);
+                try {
+                    recoveryOutput.getFD().sync();
+                    recoveryOutput.close();
+                    Files.move(recoveryStagingFile().toPath(), recovery().getBaseFile().toPath(),
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (Exception error) { abortRecoveryUpload(); throw error; }
+                recoveryOutput = null;
+                recoveryUpload = null;
+                recoveryToken = null;
                 return new JSONObject().put("savedToProject", false);
+            }); break;
+            case "abortAutosave": submit(request, () -> {
+                if (request.args.optString("token").equals(recoveryUpload)) abortRecoveryUpload();
+                return true;
             }); break;
             case "recover": submit(request, () -> {
                 AtomicFile recovery = recovery();
-                return recovery.getBaseFile().exists()
-                    ? new JSONObject().put("data", new String(recovery.readFully(), StandardCharsets.UTF_8))
-                        .put("time", recovery.getBaseFile().lastModified()) : null;
+                if (!recovery.getBaseFile().exists()) return null;
+                recoveryToken = java.util.UUID.randomUUID().toString();
+                return new JSONObject().put("token", recoveryToken).put("time", recovery.getBaseFile().lastModified());
             }); break;
-            case "clearRecovery": submit(request, () -> { recovery().delete(); return true; }); break;
+            case "clearRecovery": submit(request, () -> {
+                recoveryToken = null;
+                abortRecoveryUpload();
+                recovery().delete();
+                return true;
+            }); break;
             case "clipboardWrite":
                 clipboard().setPrimaryClip(ClipData.newPlainText("OFMP", request.args.getString("text")));
                 request.reply(true, null);
@@ -414,22 +471,10 @@ public final class EditorActivity extends Activity {
         try { getContentResolver().takePersistableUriPermission(uri, grants); }
         catch (SecurityException ignored) { }
         if (request.method.equals("open")) submit(request, () -> {
-            String contents;
-            try (InputStream stream = getContentResolver().openInputStream(uri)) {
-                if (stream == null) throw new IllegalStateException("Cannot read the selected document");
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                byte[] buffer = new byte[65536];
-                for (int count; (count = stream.read(buffer)) != -1;) output.write(buffer, 0, count);
-                contents = output.toString("UTF-8");
-            }
-            String id = new JSONObject(contents).optString("id");
-            String token = java.util.UUID.randomUUID().toString();
-            runOnUiThread(() -> {
-                proposedToken = token;
-                proposedProject = id;
-                proposedUri = (grants & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0 ? uri : null;
-            });
-            return new JSONObject().put("data", contents).put("name", displayName(uri)).put("token", token);
+            String name = displayName(uri);
+            OpenDocument document = new OpenDocument(uri, (grants & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0);
+            proposedDocument = document;
+            return new JSONObject().put("name", name).put("token", document.token);
         });
         else writeDocument(request, uri);
     }
@@ -458,6 +503,21 @@ public final class EditorActivity extends Activity {
     }
 
     private AtomicFile recovery() { return new AtomicFile(new File(getFilesDir(), "recovery.ofmp")); }
+    private File recoveryStagingFile() { return new File(getFilesDir(), "recovery-upload.tmp"); }
+
+    private void requireRecoveryUpload(Request request) throws Exception {
+        if (recoveryOutput == null || !request.args.optString("token").equals(recoveryUpload))
+            throw new IllegalStateException("Recovery write is no longer active");
+    }
+
+    private void abortRecoveryUpload() {
+        if (recoveryOutput != null) {
+            try { recoveryOutput.close(); } catch (Exception ignored) { }
+        }
+        recoveryStagingFile().delete();
+        recoveryOutput = null;
+        recoveryUpload = null;
+    }
     private ClipboardManager clipboard() { return getSystemService(ClipboardManager.class); }
 
     @Override protected void onPause() {
@@ -473,6 +533,10 @@ public final class EditorActivity extends Activity {
 
     private static boolean trusted(Uri uri) {
         return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getAuthority());
+    }
+    private static WebResourceResponse projectResponse(InputStream stream) {
+        return new WebResourceResponse("application/json", "UTF-8", 200, "OK",
+            java.util.Collections.singletonMap("Cache-Control", "no-store"), stream);
     }
     private static WebResourceResponse denied() {
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not found", java.util.Collections.emptyMap(),
