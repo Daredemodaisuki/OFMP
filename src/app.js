@@ -7723,7 +7723,14 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   if (damaged) notices.push(`部分存档已损坏，已跳过 ${damaged} 项异常数据并打开其余内容`);
   notify(notices.join('。') || '项目已打开');
 }
-window.__ofmpLoadProjectForTest = loadProject;
+// End-to-end fixtures keep a project-shaped variable alive across reloads.
+// Return the loaded layered project and expose a real save snapshot so tests
+// exercise the persistence boundary instead of relying on object identity.
+window.__ofmpLoadProjectForTest = async (data) => {
+  await loadProject(data);
+  return project;
+};
+window.__ofmpSaveProjectForTest = () => JSON.parse(serializeProject(project));
 function updateCameraScale(renderScale,layoutScale=renderScale){
   const percent=renderScale*100;
   const text='Z '+osmZoom(layoutScale).toFixed(1)+' · '+(percent<1?percent.toFixed(2):Math.round(percent))+'%',
