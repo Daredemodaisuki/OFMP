@@ -183,16 +183,16 @@ html.android-editor {
 .android-editor #viewport > .zoom,
 .android-editor main > footer,
 .android-editor .aside-footer,
-.android-editor .popup-menu button > kbd:empty,
+.android-editor .popup-menu button > kbd:empty { display: none !important; }
 .android-editor label:has([name="showShortcutHints"], #showShortcutHints) { display: none !important; }
-.android-editor .popup-menu { max-height: calc(100dvh - 56px); overflow: auto; }
+.android-editor .popup-menu { max-height: calc(100vh - 56px); max-height: calc(100dvh - 56px); overflow: auto; }
 .android-editor body dialog.floating-dialog {
   max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
   padding: 10px 14px;
 }
 .android-editor body dialog.floating-dialog:not(:has(form)) { overflow-y: auto; }
-.android-editor body dialog.floating-dialog.editor-dialog form { max-height: calc(100dvh - 88px); }
+.android-editor body dialog.floating-dialog.editor-dialog form { max-height: calc(100vh - 88px); max-height: calc(100dvh - 88px); }
 .android-editor body dialog.floating-dialog .dialog-heading {
   min-height: 44px;
   margin: 0 0 4px;
@@ -206,7 +206,7 @@ html.android-editor {
   .android-editor body dialog.floating-dialog { padding: 4px 8px; }
   .android-editor body dialog.floating-dialog .dialog-heading { min-height: 32px; }
   .android-editor body dialog.floating-dialog .dialog-heading button { height: 32px; }
-  .android-editor body dialog.floating-dialog.editor-dialog form { max-height: calc(100dvh - 66px); }
+  .android-editor body dialog.floating-dialog.editor-dialog form { max-height: calc(100vh - 66px); max-height: calc(100dvh - 66px); }
 }
 .android-editor body dialog:is(#projectSettings,.android-settings-page) {
   position: fixed;
@@ -1182,7 +1182,7 @@ html.android-editor {
   position: fixed;
   inset: auto 0 9px;
   width: min(440px, calc(100% - 20px));
-  max-height: min(76dvh, 520px);
+  max-height: min(76vh, 520px); max-height: min(76dvh, 520px);
   padding: 8px 11px 11px;
   border: 1px solid #4e6874;
   border-radius: 20px;
@@ -1257,8 +1257,8 @@ html.android-editor {
 .android-editor body #advancedPanel {
   inset: auto 0 0;
   width: min(100%, 580px);
-  max-height: 82dvh;
-  height: min(70dvh, 560px);
+  max-height: 82vh; max-height: 82dvh;
+  height: min(70vh, 560px); height: min(70dvh, 560px);
   margin: auto;
   color: var(--touch-ink);
   background: #1b3039;
@@ -1284,7 +1284,7 @@ html.android-editor {
 .android-editor body #advancedContent .snapshot-list article { padding: 10px; border-radius: 12px; }
 .android-editor body #advancedContent .name-generator-options { grid-template-columns: repeat(auto-fit,minmax(min(100%,130px),1fr)); }
 
-.android-editor .popup-menu { max-height: min(72dvh, calc(100dvh - 20px)); overflow: auto; }
+.android-editor .popup-menu { max-height: min(72vh, calc(100vh - 20px)); max-height: min(72dvh, calc(100dvh - 20px)); overflow: auto; }
 .android-editor .popup-menu button > svg { width: 20px; height: 20px; flex: 0 0 20px; margin-inline-end: 8px; }
 .android-editor .popup-menu button:has(> svg) > span { flex: 1; text-align: start; }
 .android-editor .inspector .side-range-controls { display: none; }
@@ -1360,9 +1360,9 @@ html.android-editor {
 }
 .android-editor .android-tool-options .android-option-content > :not(form,[data-android-compact]),
 .android-editor .android-tool-options form > :not([data-android-compact]),
-.android-editor .android-tool-options .geometry-tool-fields > :not(.deviation-slider,:has(> select)),
-.android-editor .android-tool-options .geometry-tool-fields > :is(.deviation-slider,:has(> select)) ~ :is(.deviation-slider,:has(> select)),
 .android-editor .android-tool-options .android-compact-caption { display: none; }
+.android-editor .android-tool-options .geometry-tool-fields > :not(.deviation-slider,:has(> select)),
+.android-editor .android-tool-options .geometry-tool-fields > :is(.deviation-slider,:has(> select)) ~ :is(.deviation-slider,:has(> select)) { display: none; }
 .android-editor .android-tool-options :is(form,.geometry-tool-fields) { display: contents; }
 .android-editor .android-tool-options #smoothDialog .smooth-simplification-settings { display: none; }
 .android-editor [data-slide-picked] { background: #2c544c; color: #d9f7e9; }
@@ -1479,7 +1479,7 @@ html.android-editor {
   inset: auto 0 0;
   width: min(100%, 460px);
   max-width: 100%;
-  max-height: min(76dvh, 560px);
+  max-height: min(76vh, 560px); max-height: min(76dvh, 560px);
   margin: 0 auto;
   padding: 7px 14px 14px;
   color: var(--touch-ink);
@@ -1676,7 +1676,7 @@ html.android-editor {
   inset: auto 0 0;
   width: 100%;
   max-width: none;
-  max-height: min(60dvh, 560px);
+  max-height: min(60vh, 560px); max-height: min(60dvh, 560px);
   margin: 0;
   padding: 10px clamp(12px, 4vw, 24px) max(12px, env(safe-area-inset-bottom));
   border: 0;
@@ -1688,7 +1688,7 @@ html.android-editor {
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100dvh;
+  height: 100vh; height: 100dvh;
   max-width: none;
   max-height: none;
   margin: 0;
@@ -2146,7 +2146,7 @@ html.android-editor {
 .android-editor body #advancedPanel[data-mobile-check] {
   inset: auto 6px 59px auto;
   width: min(350px, calc(100% - 12px));
-  height: min(43dvh, 420px);
+  height: min(43vh, 420px); height: min(43dvh, 420px);
   max-height: none;
   border: 1px solid var(--mobile-glass-edge);
   border-radius: 16px;
@@ -2253,6 +2253,7 @@ html.android-editor {
 .android-editor .android-choice-rows {
   display: grid;
   gap: 5px;
+  max-block-size: 37vh;
   max-block-size: 37dvh;
   overflow: auto;
 }
@@ -2389,7 +2390,7 @@ html.android-editor {
 .android-editor body dialog:is(.android-color-picker,.android-choice-dialog) {
   inset: 0;
   width: min(calc(100% - 24px),400px);
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
   margin: auto;
   padding: 14px;
   border: 1px solid #41615f;
@@ -2505,7 +2506,7 @@ html.android-editor {
 .android-editor body dialog.android-compact-form[open] {
   display: flex;
   flex-direction: column;
-  max-height: min(58dvh, 480px);
+  max-height: min(58vh, 480px); max-height: min(58dvh, 480px);
   overflow: hidden;
 }
 .android-editor body dialog.android-compact-form .dialog-heading {

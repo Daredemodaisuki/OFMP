@@ -1,3 +1,4 @@
+import '../../webview-compat.js';
 // Install the receiver before importing any asynchronous WASM dependency.
 // Module top-level await yields to the worker event loop; messages delivered
 // during compilation must be retained until the calculator is installed.

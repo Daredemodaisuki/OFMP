@@ -1,3 +1,4 @@
+import '../webview-compat.js';
 import { planetWindow } from "./atlas.js";
 import { planetVectorSVG } from "./vector-preview.js";
 import { simplifyChain } from "../editor/geometry/simplify.js";

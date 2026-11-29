@@ -1,3 +1,4 @@
+import '../../../webview-compat.js';
 import { previewPlatformPlan } from '../../model/platforms.js';
 
 let project, rails, byId;

@@ -702,6 +702,7 @@ export class VectorTileCache {
     this.stats = { builds: 0, arrowBuilds: 0 };
     this.retainedPaint = null;
     this.retainedLabels = null;
+    this.roadGeometry = null;
     this.pointAppend = null;
     this.sourceProject = null;
     this.sourceRevision = null;
@@ -721,6 +722,7 @@ export class VectorTileCache {
   invalidate() {
     this.retainedPaint = null;
     this.retainedLabels = null;
+    this.roadGeometry = null;
     this.pointAppend = null;
     this.revision = null;
     this.project = null;

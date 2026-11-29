@@ -1,3 +1,4 @@
+import '../../../webview-compat.js';
 self.onmessage = async ({ data }) => {
   try {
     self.postMessage({ stage: 'loading' });

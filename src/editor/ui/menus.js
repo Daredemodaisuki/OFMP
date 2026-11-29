@@ -285,7 +285,7 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
     projectButton.onclick = () => run('projectSettings');
     document.querySelector('.document-settings').prepend(projectButton);
   }
-  document.querySelector('label:has(#snap)').lastChild.textContent = ' 启用吸附';
+  document.getElementById('snap').closest('label').lastChild.textContent = ' 启用吸附';
   const magnet = document.createElement('button');
   magnet.id = 'snapToolbar';
   magnet.textContent = '⌖ 吸附';

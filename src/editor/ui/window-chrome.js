@@ -3,8 +3,9 @@ export function installWindowControls() {
 
   // Keep Electron's native caption buttons. On Windows this preserves the
   // system maximize/restore behavior and the Snap Layouts hover affordance.
-  document.body.classList.add('desktop-frameless');
-  document.documentElement.style.setProperty('--window-radius', '9px');
+  const isMac = window.desktop.platform === 'darwin';
+  document.body.classList.add(isMac ? 'desktop-mac' : 'desktop-frameless');
+  if (!isMac) document.documentElement.style.setProperty('--window-radius', '9px');
 
   const logo = document.querySelector('.brand > img');
   if (logo) {
@@ -16,6 +17,6 @@ export function installWindowControls() {
     const square = !!maximized || !!fullscreen;
     document.body.dataset.maximized = String(!!maximized);
     document.body.dataset.fullscreen = String(!!fullscreen);
-    document.documentElement.style.setProperty('--window-radius', square ? '0px' : '9px');
+    if (!isMac) document.documentElement.style.setProperty('--window-radius', square ? '0px' : '9px');
   });
 }

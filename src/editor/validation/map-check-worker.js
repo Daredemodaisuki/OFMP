@@ -1,3 +1,4 @@
+import '../../webview-compat.js';
 import { inspectMap } from './map-check.js';
 import { withProjectCatalog } from '../model/project-catalog.js';
 self.onmessage = (event) => {

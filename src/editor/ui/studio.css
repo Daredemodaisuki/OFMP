@@ -15,7 +15,7 @@ html {
   border-radius: var(--window-radius, 0px);
 }
 body {
-  height: 100dvh;
+  height: 100vh; height: 100dvh;
   padding: var(--work-top, 0px) var(--work-right, 0px) var(--work-bottom, 0px) var(--work-left, 0px);
   display: flex;
   flex-direction: column;
@@ -388,7 +388,7 @@ body.picking-layer .picker-row {
 dialog {
   top: var(--work-top, 0px);
   bottom: var(--work-bottom, 0px);
-  max-height: calc(100dvh - var(--work-top, 0px) - var(--work-bottom, 0px) - 40px);
+  max-height: calc(100vh - var(--work-top, 0px) - var(--work-bottom, 0px) - 40px); max-height: calc(100dvh - var(--work-top, 0px) - var(--work-bottom, 0px) - 40px);
 }
 
 .zoom {
