@@ -128,7 +128,7 @@ app.on('browser-window-created', (_, win) =>
       });
       await test('administrative-place-finds-parent-without-label-member', async () => {
         await run(
-          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const{createRelation}=await import('./src/editor/relation/commands.js');const p=createProject();p.extent={width:1000,height:800};const place=addFeature(p,'label_city',[{x:500,y:400}],{name:'华夏'});const boundary=addFeature(p,'boundary_county',[{x:200,y:200},{x:800,y:200},{x:800,y:700},{x:200,y:700}],{name:'华夏边界'});createRelation(p,{tags:{type:'boundary',boundary:'administrative',admin_level:'6'},name:'华夏',members:[{type:'way',ref:boundary.id,role:'outer'}],extensions:{administrative:{placeId:place.id}}});await __ofmpLoadProjectForTest(p);await __ofmpSelectFeatureForTest(place.id)})()`,
+          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const{createRelation}=await import('./src/editor/relation/commands.js');const p=createProject();p.extent={width:1000,height:800};const place=addFeature(p,'label_city',[{x:500,y:400}],{name:'华夏'});const boundary=addFeature(p,'boundary_county',[{x:200,y:200},{x:800,y:200},{x:800,y:700},{x:200,y:700}],{name:'华夏边界'});const relation=createRelation(p,{tags:{type:'boundary',boundary:'administrative',admin_level:'6'},name:'华夏',members:[{type:'way',ref:boundary.id,role:'outer'}],extensions:{administrative:{placeId:place.id}}});window.__auditAdminRelationId=relation.id;await __ofmpLoadProjectForTest(p);await __ofmpSelectFeatureForTest(place.id)})()`,
         );
         await wait();
         const state = await run(
@@ -138,6 +138,20 @@ app.on('browser-window-created', (_, win) =>
           state.pill === '边界' && state.color === '#8a5a8f' && state.name === '华夏' && state.jump === '>',
           JSON.stringify(state),
         );
+      });
+      await test('administrative-selection-highlights-boundary', async () => {
+        const state = await run(
+          `(()=>{const g=document.querySelector('#overlay [data-selection-highlight="administrative"]');return{exists:!!g,paths:g?.querySelectorAll('path').length}})()`,
+        );
+        assert.ok(state.exists && state.paths >= 2, JSON.stringify(state));
+      });
+      await test('administrative-relation-highlights-boundary-and-label', async () => {
+        await run(`window.__ofmpSelectRelationForTest(window.__auditAdminRelationId)`);
+        await wait();
+        const state = await run(
+          `(()=>{const g=document.querySelector('#overlay [data-selection-highlight="administrative"]');return{paths:g?.querySelectorAll('path').length,label:g?.querySelectorAll('rect,circle').length}})()`,
+        );
+        assert.ok(state.paths >= 2 && state.label >= 1, JSON.stringify(state));
       });
 
       const ids = await run(
@@ -171,6 +185,12 @@ app.on('browser-window-created', (_, win) =>
       await wait();
       await run(`window.__ofmpSelectRelationForTest(window.__auditRelations.child)`);
       await wait();
+      await test('relation-selection-uses-highlight-layer', async () => {
+        const state = await run(
+          `(()=>{const g=document.querySelector('#overlay [data-selection-highlight="relation"]');return{exists:!!g,ids:[...g?.querySelectorAll('[data-relation-id]')||[]].map(n=>n.dataset.relationId)}})()`,
+        );
+        assert.ok(state.exists && state.ids.length > 0, JSON.stringify(state));
+      });
       await test('relation-parent-section-is-pilled-list-with-jump', async () => {
         const state = await run(
           `(()=>{const s=document.querySelector('#properties .relation-parents-section');const row=s?.querySelector('.relation-parent-list li');return{summary:s?.querySelector('summary')?.textContent,pill:row?.querySelector('.relation-row-pill')?.textContent,color:row?.querySelector('.relation-row-pill')?.style.getPropertyValue('--relation-color'),name:row?.querySelector('.relation-member-name')?.textContent,jump:row?.querySelector('button')?.textContent}})()`,

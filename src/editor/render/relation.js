@@ -356,9 +356,12 @@ export function relationMarkup(
 /** Overlay markup for every relation, with the selected ones emphasized. */
 export function relationLayerMarkup(
   project,
-  { scale = 1, selectedIds = [], revision = null, zoom = null } = {},
+  { scale = 1, selectedIds = [], skipIds = [], revision = null, zoom = null } = {},
 ) {
-  const relations = (project?.relations || []).filter(relationRenders);
+  const skipped = new Set(skipIds);
+  const relations = (project?.relations || []).filter(
+    (relation) => relationRenders(relation) && !skipped.has(relation.id),
+  );
   if (!relations.length) return '';
   const selected = new Set(selectedIds);
   return relations

@@ -7,9 +7,16 @@ import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
 import { installRelationPanel } from './editor/ui/relation-panel.js';
 import { featureKind, relationTypeLabel, relationTypeColor } from './editor/model/entity-kind.js';
-import { hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup } from './editor/render/relation.js';
+import { hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup, relationMarkup } from './editor/render/relation.js';
+import { selectionHighlightMarkup, registerSelectionHighlight } from './editor/render/selection-highlight.js';
 import { relationAreaCategory, relationTypeOf } from './editor/model/relation-catalog.js';
-import { administrativeRelationsForPlace } from './editor/model/administrative-semantics.js';
+import {
+  administrativeBoundaryIds,
+  administrativeBoundaryIdsForPlace,
+  administrativePlaceId,
+  administrativeRelationsForPlace,
+  isAdministrativeRelation,
+} from './editor/model/administrative-semantics.js';
 import { assemblyLayerMarkup } from './editor/render/assembly.js';
 import { addMembers, deleteRelation } from './editor/relation/commands.js';
 import { featureAsMember, isLegacyAdminRelation, memberId } from './editor/model/relation-model.js';
@@ -1909,6 +1916,86 @@ function editorSelectionMarkup(renderScale, zoom) {
       selectionMarkup(project, labelEditor?.id === f.id ? { ...f, name: $('mapLabelEditor').value } : f,
         nodeSet, renderScale, view, zoom, isLabelFeature(f) ? renderedLabelCenter(f) : null)).join('');
 }
+
+function administrativeSelectionMarkup(ctx) {
+  const boundaryIds = new Set(), placeIds = new Set();
+  const selectedIds = new Set(ctx.selectedFeatures.map((feature) => feature.id));
+  const byId = new Map((project.features || []).map((feature) => [feature.id, feature]));
+  for (const feature of ctx.selectedFeatures) {
+    if (!isAdministrativePlace(feature, project)) continue;
+    for (const id of administrativeBoundaryIdsForPlace(project, feature.id)) boundaryIds.add(id);
+  }
+  for (const id of ctx.selectedRelations) {
+    const relation = (project.relations || []).find((item) => item.id === id);
+    if (!isAdministrativeRelation(relation)) continue;
+    const placeId = administrativePlaceId(relation);
+    if (placeId && !selectedIds.has(placeId)) placeIds.add(placeId);
+    for (const boundaryId of administrativeBoundaryIds(relation)) boundaryIds.add(boundaryId);
+  }
+  const scale = ctx.renderScale;
+  let markup = '';
+  for (const id of boundaryIds) {
+    if (selectedIds.has(id)) continue;
+    const feature = byId.get(id);
+    const points = (feature?.nodes || []).map((nodeId) => project.nodes[nodeId]).filter(Boolean);
+    if (points.length < 2) continue;
+    const path = points.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join(' ') +
+      (feature.geometry === 'polygon' ? 'Z' : '');
+    markup += `<path d="${path}" fill="none" stroke="#8a5a8f" stroke-opacity=".22" stroke-width="${10 / scale}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    markup += `<path d="${path}" fill="none" stroke="#8a5a8f" stroke-width="${3 / scale}" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  for (const id of placeIds) {
+    const place = byId.get(id);
+    const node = project.nodes[place?.nodes?.[0]];
+    if (!node) continue;
+    if (isLabelFeature(place)) {
+      const center = renderedLabelCenter(place) || node;
+      const { boxWidth, boxHeight } = labelMetrics(place, scale, resolvedTextStyle(project, place, ctx.labelSelectionZoom));
+      markup += `<rect x="${center.x - boxWidth / 2 - 4 / scale}" y="${center.y - boxHeight / 2 - 4 / scale}" width="${boxWidth + 8 / scale}" height="${boxHeight + 8 / scale}" rx="${4 / scale}" fill="#8a5a8f" fill-opacity=".12" stroke="#8a5a8f" stroke-width="${2 / scale}"/>`;
+    } else {
+      markup += `<circle cx="${node.x}" cy="${node.y}" r="${12 / scale}" fill="none" stroke="#8a5a8f" stroke-width="${2.5 / scale}"/>`;
+    }
+  }
+  return markup ? `<g data-selection-highlight="administrative" pointer-events="none">${markup}</g>` : '';
+}
+
+registerSelectionHighlight({
+  id: 'administrative-selection',
+  order: 10,
+  when: (ctx) => !ctx.adminToolActive &&
+    (ctx.selectedFeatures.length > 0 || ctx.selectedRelations.length > 0),
+  markup: administrativeSelectionMarkup,
+});
+
+registerSelectionHighlight({
+  id: 'feature-selection',
+  order: 20,
+  when: (ctx) => ctx.selectedFeatures.length > 0 && !ctx.selectionToolsActive,
+  markup: (ctx) => {
+    const markup = editorSelectionMarkup(ctx.renderScale, ctx.labelSelectionZoom);
+    return markup ? `<g data-selection-highlight="feature"><g data-edit-selection>${markup}</g></g>` : '';
+  },
+});
+
+registerSelectionHighlight({
+  id: 'relation-selection',
+  order: 30,
+  when: (ctx) => ctx.selectedRelations.length > 0,
+  markup: (ctx) => {
+    const selected = new Set(ctx.selectedRelations);
+    const markup = (project.relations || [])
+      .filter((relation) => selected.has(relation.id))
+      .map((relation) => relationMarkup(project, relation, {
+        scale: ctx.renderScale,
+        selected: true,
+        revision: contentRevision,
+        zoom: zoomLevels.layoutScale,
+      }))
+      .join('');
+    return markup ? `<g data-selection-highlight="relation" pointer-events="none">${markup}</g>` : '';
+  },
+});
+
 function renderFrame() {
   setProjectCatalog(project);
   if(referenceSelection && !isPlanet(project) && referenceSelectionLayers!==project.extensions.layers){
@@ -2103,8 +2190,17 @@ function renderEditorOverlays(renderScale) {
     }
   }
   const labelSelectionZoom=osmZoom(styleLayoutScale(project,renderScale,zoomLevels.layoutScale,revision));
-  if (selected.length && !selectionTools?.isActive())
-    lines.push(`<g data-edit-selection>${editorSelectionMarkup(renderScale, labelSelectionZoom)}</g>`);
+  const highlightFeatures=selectedFeatures();
+  if (highlightFeatures.length || selectedRelations.length)
+    lines.push(selectionHighlightMarkup({
+      project,
+      selectedFeatures: highlightFeatures,
+      selectedRelations: [...selectedRelations],
+      selectionToolsActive: !!selectionTools?.isActive(),
+      adminToolActive: tool === 'administrative',
+      renderScale,
+      labelSelectionZoom,
+    }));
   const lockMode = railwayUI?.isActive() && railwayUI.mode();
   if (lockMode === 'platform') {
     for (const f of selectedFeatures()) {
@@ -2249,7 +2345,8 @@ function renderEditorOverlays(renderScale) {
   if (!isPlanet(project) || planetUI?.isEditing?.())
     lines.push(relationLayerMarkup(project, {
       scale: renderScale,
-      selectedIds: selectedRelations,
+      selectedIds: [],
+      skipIds: selectedRelations,
       revision: contentRevision,
       zoom: zoomLevels.layoutScale,
     }));
@@ -8956,11 +9053,6 @@ relationUI=installRelationPanel({
   setSelectedRelations:selectRelationIds,
   setSelectedFeatures:selectFeatureIds,
   zoomToRelations,
-  openRelationStyle:(categoryId)=>layerStyleDialog(project,categoryId,(values)=>{
-    const ok=edit(()=>applyLayerStyleEdit(project,categoryId,values),'编辑关系样式');
-    if(ok){invalidateScene();render();panels();}
-    return ok;
-  }),
   edit,
   notify,
   refresh:()=>{render();panels();},

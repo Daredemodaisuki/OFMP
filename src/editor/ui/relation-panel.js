@@ -1,6 +1,6 @@
 import { esc } from '../render/render.js';
 import { showFloatingDialog } from './floating-dialog.js';
-import { RELATION_ROLES, relationCategoryOf, relationTypeOf } from '../model/relation-catalog.js';
+import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
 import {
   featureAsMember,
   isLegacyAdminRelation,
@@ -214,7 +214,6 @@ function editorMarkup(project, relation) {
   return `<div class="relation-editor-head">
       <span class="relation-type-badge" style="--relation-color:${esc(relationTypeColor(type))}">${esc(typeLabel(type))}</span>
       <label>名称<input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名" ${locked ? 'disabled' : ''}></label>
-      <button type="button" data-relation-style ${locked ? 'disabled' : ''}>关系样式…</button>
       <button type="button" data-delete-relation ${locked ? 'disabled' : ''}>删除关系</button>
     </div>
     ${legacy ? '<p class="relation-note">旧行政关系由行政工具维护，成员由地名和边界派生，不能直接编辑。</p>' : ''}
@@ -467,13 +466,6 @@ export function installRelationPanel(deps) {
         if (filter) filter.value = '';
       }
       paint();
-      return;
-    }
-    if (data.relationStyle !== undefined) {
-      const relation = relationOf(currentId);
-      if (!relation) return;
-      if (!deps.openRelationStyle) return deps.notify('当前环境不支持关系样式编辑');
-      deps.openRelationStyle(relationCategoryOf(relationTypeOf(relation)));
       return;
     }
     if (data.deleteRelation !== undefined) {
