@@ -30,7 +30,7 @@ import { deriveSmartProject } from './smart-roads/model/derived-project.js';
 import { updateLayerBadge } from './editor/ui/layer-badge.js';
 import { installPlanet } from './planet/controller.js';
 import { upgradeSVGText } from './editor/import/svg-text.js';
-import { nodeWindow, updateNodeWindows, clearNodeWindows } from './editor/geometry/node-window.js';
+import { nodeWindow, updateNodeWindows, clearNodeWindows, forgetNodeWindows } from './editor/geometry/node-window.js';
 import { importProjectFile } from './editor/import/project.js';
 import { roadControls } from './smart-roads/ui/road-controls.js';
 import { rememberProfile, roadProfile } from './smart-roads/model/profile.js';
@@ -567,7 +567,7 @@ const selectedFeatures = () => selected.map(featureById).filter(Boolean);
 let patchRoadPaintOnNextRender = false;
 let appendPointOnNextRender = false;
 function invalidateScene({pointOnly = false,appendOnly = false,unchangedRoads=false,affine=null,styleFeatureIds=null,geometryFeatureIds=null,nodeIds=null,
-  removedPoint = null, platformsChanged = undefined} = {}) {
+  removedPoint = null, platformsChanged = undefined, nodeOwnershipUnchanged = false, historyChanges = null} = {}) {
   platformsChanged ??= !pointOnly && syncPlatforms(project);
   patchRoadPaintOnNextRender = Boolean(styleFeatureIds && !platformsChanged);
   appendPointOnNextRender = pointOnly && (appendOnly || Boolean(removedPoint));
@@ -577,23 +577,25 @@ function invalidateScene({pointOnly = false,appendOnly = false,unchangedRoads=fa
   }
   const draggedNodes = nodeIds ? [...nodeIds] : affine?.nodeIds || (drag?.type === 'node' ? [...(drag.ids || []), drag.id].filter(Boolean) : []);
   if (draggedNodes.length && !drag?.smartSourceIds?.length && !platformsChanged) updateNodeWindows(project, draggedNodes);
-  else if (!pointOnly && !appendOnly && (!styleFeatureIds || platformsChanged)) clearNodeWindows(project, { preserveSVG: true });
+  else if (!historyChanges && !pointOnly && !appendOnly && (!styleFeatureIds || platformsChanged)) clearNodeWindows(project, { preserveSVG: true });
   revision++;
   if (!pointOnly) geometryRevision++;
   if (!pointOnly && !unchangedRoads && (!styleFeatureIds || platformsChanged)) terminalGeometryRevision++;
-  if (removedPoint) tileCache.removeSourcePointTail(project, revision, removedPoint.feature, removedPoint.nodeId);
+  if (historyChanges) tileCache.patchSourceHistory(project, revision, historyChanges, draggedNodes);
+  else if (removedPoint) tileCache.removeSourcePointTail(project, revision, removedPoint.feature, removedPoint.nodeId);
   else if (pointOnly) tileCache.appendSourcePoints(project, revision);
   else if (appendOnly) tileCache.appendSourceFeatures(project, revision);
   else if (styleFeatureIds && !platformsChanged) tileCache.markSourceDirty(project, revision, styleFeatureIds);
-  else if (geometryFeatureIds && !platformsChanged) tileCache.markSourceDirty(project, revision, geometryFeatureIds, draggedNodes);
+  else if (geometryFeatureIds && !platformsChanged)
+    tileCache.markSourceDirty(project, revision, geometryFeatureIds, draggedNodes, nodeOwnershipUnchanged);
   if (affine && !platformsChanged) tileCache.markSourceDirty(project, revision, affine.objectIds, draggedNodes);
-  if (drag?.moved && ['node', 'objects'].includes(drag.type))
+  if (drag?.moved && ['node', 'objects'].includes(drag.type) && (!geometryFeatureIds || platformsChanged))
     tileCache.markSourceDirty(
       project,
       revision,
       [...(drag.type === 'objects' ? drag.ids || [] : [drag.featureId, ...(drag.smartSourceIds || [])]),
         ...(platformsChanged ? project.features.filter(f=>f.extensions?.railwayPlatform&&!f.extensions.platformLocked).map(f=>f.id) : [])],
-      draggedNodes,
+      draggedNodes, nodeOwnershipUnchanged,
     );
   lastSceneKey = '';
 }
@@ -737,18 +739,28 @@ function prepareNextHistoryRead() {
     void readHistoryData(candidate).catch(() => {}); // The explicit undo still reports unreadable history.
   }, 180);
 }
-async function restoreHistoryState(state,withData=false) {
+async function restoreHistoryState(state) {
   const data = await readHistoryData(state);
-  if (data === null) return withData ? { project: null, data: null } : null;
-  const restored=historyCodec.restore(data);
-  return withData?{project:restored,data}:restored;
+  return data === null ? null : historyCodec.restore(data);
 }
 function remember() {
   history.push(snapshot());
   future = [];
 }
+const mobileHistoryCurrent = { sessionHistory: true };
+const sessionHistoryEnabled = mobile && !window.desktop?.saveHistory;
+function recordSessionHistory(entry) {
+  history.push({ sessionHistory: true, ...entry });
+  future = [];
+}
+function setSessionHistoryField(field, value, label, options) {
+  recordSessionHistory({ field, label, before: project[field], after: value, options });
+  project[field] = value;
+  changed(label, options);
+}
 function changed(label, options) {
   const nameOnly = options?.projectName === true;
+  const extentOnly = options?.extentOnly === true;
   const referenceOnly = (options?.planetReferenceId || options?.planetReferenceIds?.length) && isPlanet(project);
   const rasterOnly = options?.rasterReferenceOnly === true;
   const platformsChanged = !nameOnly && !referenceOnly && !rasterOnly && !options?.replaying &&
@@ -757,7 +769,7 @@ function changed(label, options) {
   const profile = globalThis.__ofmpFillPerformanceProbe ? {label,started:performance.now(),stages:[]} : null;
   const stage = name => {if(profile)profile.stages.push({stage:name,ms:performance.now()-profile.started});};
   setProjectCatalog(project);
-  const administrativeChanges=nameOnly || referenceOnly || rasterOnly || options?.replaying || options?.styleOnly || options?.administrativeRelationsOnly || options?.pointOnly || options?.styleFeatureIds
+  const administrativeChanges=nameOnly || referenceOnly || rasterOnly || options?.replaying || options?.styleOnly || options?.administrativeRelationsOnly || options?.administrativeUnchanged || options?.pointOnly || options?.styleFeatureIds
     ? [] : maintainAdministrativeBoundaries(project);
   selected=remapAdministrativeSelection(selected,administrativeChanges);
   if(nodeOwner&&administrativeChanges.mergedIds?.has(nodeOwner)){
@@ -779,15 +791,21 @@ function changed(label, options) {
     snapshotCache={project,revision:contentRevision,data:options.restoredData};
     persistedSnapshot=options.restoredRef?.__ofmp_history?{data:options.restoredData,ref:options.restoredRef}:null;
   }
-  if (!nameOnly && !referenceOnly && !rasterOnly) invalidateScene({ ...options, platformsChanged });
+  if (!nameOnly && !referenceOnly && !rasterOnly && !extentOnly) invalidateScene({ ...options, platformsChanged });
   if (typeof autosave !== 'undefined') autosave.configure();
   dirty = true;
   if (mobile) {
     clearTimeout(mobileCheckpointTimer);
     const committedProject = project;
-    mobileCheckpointTimer = setTimeout(() => {
-      if (project === committedProject) void autosave.tick();
-    }, 700);
+    const checkpoint = () => {
+      if (project !== committedProject) return;
+      if (cameraFramePending || drag?.moved) {
+        mobileCheckpointTimer = setTimeout(checkpoint, 700);
+        return;
+      }
+      void autosave.tick();
+    };
+    mobileCheckpointTimer = setTimeout(checkpoint, 700);
   }
   $('saveState').textContent = '未保存 · 自动草稿';
   clearTimeout(changed.timer);
@@ -800,7 +818,7 @@ function changed(label, options) {
       $('saveState').textContent = '草稿空间不足，请保存文件';
     }
   }, 500);
-  advanced?.updated(label);
+  advanced?.updated(label, options?.replaying);
   prepareNextHistoryRead();
   stage('history');
   if(options?.administrativeRelationsOnly&&administrativeUI?.isSetting()&&administrativeUI.refreshRelations()){
@@ -816,9 +834,13 @@ function changed(label, options) {
     else planetUI?.refreshReferences({ namesOnly: options.planetReferenceNamesOnly });
     $('undo').disabled = !history.length;
     $('redo').disabled = !future.length;
-  } else render();
+  } else {
+    if (extentOnly) paintMapExtent();
+    render();
+  }
   stage('render');
-  panels();
+  if (extentOnly && !options.refreshInspector && tool === 'select' && !selected.length && !referenceSelection) syncMapDimensions();
+  else panels();
   stage('panels');
   if(profile){const records=globalThis.__ofmpEditTimings ||= [];records.push(profile);if(records.length>32)records.shift();}
 }
@@ -827,6 +849,18 @@ function changed(label, options) {
 // the same snapshots for every edit, including edits outside this journal.
 const localHistoryLimit = 16;
 let localHistory = null;
+function currentHistoryJournal(depth = history.length) {
+  return localHistory?.project === project && localHistory.revision === contentRevision &&
+    localHistory.depth === depth ? localHistory : { project, undo: [], redo: [] };
+}
+function recordHistoryDelta(journal, delta) {
+  journal.undo.push(delta);
+  if (journal.undo.length > localHistoryLimit) journal.undo.shift();
+  journal.redo.length = 0;
+  journal.revision = contentRevision;
+  journal.depth = history.length;
+  localHistory = journal;
+}
 function edit(fn, label, options) {
   const sourceSelected = !options?.styleOnly && selectedFeatures().some((feature) => feature.extensions?.svgSource);
   const referencesBefore = project.references;
@@ -842,9 +876,7 @@ function edit(fn, label, options) {
     : null;
   const localPoint = options?.historyPoint;
   const sharedNode = localPoint?.id && Object.hasOwn(project.nodes, localPoint.id) ? localPoint.id : null;
-  const journal = localHistory?.project === project && localHistory.revision === contentRevision &&
-    localHistory.depth === history.length
-    ? localHistory : { project, undo: [], redo: [] };
+  const journal = currentHistoryJournal();
   localHistory = null;
   remember();
   try {
@@ -870,14 +902,7 @@ function edit(fn, label, options) {
         delta = { feature, nodeId, point: nodeId ? { ...project.nodes[nodeId] } : null };
       }
     }
-    if (delta) {
-      journal.undo.push(delta);
-      if (journal.undo.length > localHistoryLimit) journal.undo.shift();
-      journal.redo.length = 0;
-      journal.revision = contentRevision;
-      journal.depth = history.length;
-      localHistory = journal;
-    }
+    if (delta) recordHistoryDelta(journal, delta);
     return true;
   } catch (e) {
     // Keep the stack in the developer console. The toast stays concise for
@@ -1614,6 +1639,9 @@ function renderReferenceLayer() {
   // reference image inside #scene. Keep that order while allowing #scene to
   // be replaced independently. Planet backgrounds retain the existing path,
   // because their ocean mask depends on the current derived land geometry.
+  paintMapExtent();
+}
+function paintMapExtent() {
   const background = $('mapBackground');
   const markup = `<path d="M0 0H${project.extent.width}V${project.extent.height}H0Z" fill="${esc(canvasColor(project))}"/>`;
   if (background.paintMarkup !== markup) {
@@ -2488,6 +2516,10 @@ function propertyTabs(container, preferred, identity, navigation = {}) {
   if (mobile && androidPropertySheet?.dialog.open) mountMobileProperties(container);
   if (mobile) androidSelectionBar?.update();
 }
+function syncMapDimensions() {
+  $('mapWidth').value = project.extent.width;
+  $('mapHeight').value = project.extent.height;
+}
 function panels() {
   if (mobile && projectLoadCount && category(active, project) &&
       localStorage.getItem('ofmp.android.activeLayer') !== active)
@@ -2516,8 +2548,7 @@ function panels() {
   document.body.classList.toggle('planet-workspace', isPlanet(project));
   updateLayerBadge($('viewport'), category(active));
   $('projectName').value = displayedProjectName();
-  $('mapWidth').value = project.extent.width;
-  $('mapHeight').value = project.extent.height;
+  syncMapDimensions();
   const visibleObjectCount = isPlanet(project)
     ? Object.keys(project.extensions?.planetAtlas?.features || {}).length
     : project.features.length;
@@ -4126,8 +4157,8 @@ function beginPathGesture(lineDrag,q,e) {
     add: additiveSelectionActive(e) || touchTools.add,
   };
   drag=lineDrag.action==='move'
-    ? {type:'pathMovePending',featureId:lineDrag.feature.id,child:lineDrag.child,parent:lineDrag.parent,runtime:!!lineDrag.runtime,nearest:lineDrag.hit,start:q,last:q,target:e.target,before:snapshot(),moved:false,snapRevision:contentRevision}
-    : {type:'legacyInsert',featureId:lineDrag.feature.id,nearest:lineDrag.hit,forceNew:e.ctrlKey||e.metaKey,start:q,target:e.target,before:snapshot(),moved:false,snapRevision:contentRevision};
+    ? {type:'pathMovePending',featureId:lineDrag.feature.id,child:lineDrag.child,parent:lineDrag.parent,runtime:!!lineDrag.runtime,nearest:lineDrag.hit,start:q,last:q,target:e.target,moved:false,snapRevision:contentRevision}
+    : {type:'legacyInsert',featureId:lineDrag.feature.id,nearest:lineDrag.hit,forceNew:e.ctrlKey||e.metaKey,start:q,target:e.target,moved:false,snapRevision:contentRevision};
 }
 let pendingClick = null,
   clickContext = null,
@@ -4361,7 +4392,6 @@ map.addEventListener('pointerdown', (e) => {
         handle,
         initial: referenceTransform(ref),
         start: q,
-        before: snapshot(),
         moved: false,
         snapRevision: contentRevision,
       };
@@ -4379,7 +4409,7 @@ map.addEventListener('pointerdown', (e) => {
       selectReference(ref.id);
       map.setPointerCapture(e.pointerId);
       drag = { type: 'reference', refId: ref.id, handle: 'move', initial: referenceTransform(ref),
-        start: q, before: snapshot(), moved: false, snapRevision: contentRevision };
+        start: q, moved: false, snapRevision: contentRevision };
       const coordinates = !ref.svgMarkup && ref.kind !== 'vector' && localPlanetCoordinates(project);
       if (coordinates) drag.geographic = { coordinates, ...localReferenceTransform(ref, coordinates) };
       return;
@@ -4429,7 +4459,6 @@ map.addEventListener('pointerdown', (e) => {
           id,
           ids,
           featureId: nodeFeature.id,
-          before: snapshot(),
           start: q,
           moved: false,
           snapRevision: contentRevision,
@@ -4543,7 +4572,6 @@ map.addEventListener('pointerdown', (e) => {
     drag = {
       type: 'objects',
       ids: selected.includes(target.id) ? [...selected] : [target.id],
-      before: snapshot(),
       start: q,
       last: q,
       moved: false,
@@ -4706,6 +4734,26 @@ map.addEventListener('click', (e) => {
 });
 function commitPointDrawing(point) {
   const text = isLabelCategoryId(active);
+  if (sessionHistoryEnabled && !text && category(active)?.geometry === 'point') {
+    const shared = point.id && Object.hasOwn(project.nodes, point.id);
+    const nodeId = shared ? point.id : uid();
+    const coordinates = { x: point.x, y: point.y };
+    const count = project.features.length;
+    let feature;
+    try {
+      if (!shared) project.nodes[nodeId] = coordinates;
+      feature = addFeature(project, active, [{ ...point, id: nodeId }]);
+    } catch (error) {
+      project.features.length = count;
+      if (!shared) delete project.nodes[nodeId];
+      return notify(error.message);
+    }
+    selected = [feature.id];
+    const label = '新增 1 个对象';
+    recordSessionHistory({ label, point: { feature, nodeId: shared ? null : nodeId, point: coordinates } });
+    changed(label, { pointOnly: true, appendOnly: true });
+    return;
+  }
   edit(() => {
     const feature = addFeature(project, active, [point], text
       ? { name: '', properties: category(active)?.group === '标记' ? { place: activeLabelPlace } : {} }
@@ -4780,6 +4828,7 @@ map.addEventListener('pointermove', (e) => {
     const feature = featureById(drag.featureId);
     if (!feature || !editable(feature)) { drag = null; return; }
     try {
+      drag.before ??= snapshot();
       const id = insertAt(project, feature, drag.nearest, { forceNew: drag.forceNew });
       selected = [feature.id];
       active = feature.category;
@@ -4802,6 +4851,7 @@ map.addEventListener('pointermove', (e) => {
       const current = deriveSmartProject(project, `${contentRevision}:path-move`),
         child = current.features.find((item) => item.id === drag.child?.id) || drag.child;
       try {
+        drag.before ??= snapshot();
         const copy = child && detachRoadPart(project, current, child, { lookup: featureById });
         if (!copy) { drag = null; return; }
         feature = copy;
@@ -4824,6 +4874,7 @@ map.addEventListener('pointermove', (e) => {
   }
   if (drag?.type === 'reference') {
     if (Math.hypot(q.x - drag.start.x, q.y - drag.start.y) < 3 / scale() && !drag.moved) return;
+    drag.before ??= snapshot();
     const ref = project.references.find((r) => r.id === drag.refId),
       before = referenceTransform(ref);
     if (drag.geographic) {
@@ -4848,6 +4899,7 @@ map.addEventListener('pointermove', (e) => {
     }
   } else if (drag?.type === 'objects') {
     if (!drag.moved && Math.hypot(q.x - drag.start.x, q.y - drag.start.y) < 3 / scale()) return;
+    drag.before ??= snapshot();
     cancelClick();
     selected = drag.ids;
     markNodes(null, []);
@@ -4906,6 +4958,7 @@ map.addEventListener('pointermove', (e) => {
     scheduleRender();
   } else if (drag?.type === 'node') {
     if (!drag.moved && Math.hypot(q.x - drag.start.x, q.y - drag.start.y) < 3 / scale()) return;
+    drag.before ??= snapshot();
     cancelClick();
     const f = featureById(drag.featureId);
     if ((drag.ids || []).length > 1) {
@@ -4959,7 +5012,11 @@ map.addEventListener('pointermove', (e) => {
       materializeSVG(project, [f.id]);
     }
     if (!drag.moved) {
+      const nodeId = drag.id;
+      const point = project.nodes[nodeId];
       drag.id = detachNode(project, f, drag.id, nodeOwnerFeatures(drag.id, f));
+      if (isWaterSurface(f) && drag.id === nodeId && !drag.materializedSource && !drag.insertedByLineDrag)
+        drag.waterNodeBefore = point;
       markNodes(f, [drag.id]);
     }
     const snapStarted = activeDragPerf && !isLabelFeature(f) ? performance.now() : 0;
@@ -4980,7 +5037,8 @@ map.addEventListener('pointermove', (e) => {
     drag.moved = true;
     snapHit = drag.snap;
     if (liveSmartPreview && frameDue) {
-      invalidateScene(isWaterSurface(f) && !drag.smartSourceIds?.length ? { platformsChanged: false, unchangedRoads: true } : {});
+      invalidateScene(isWaterSurface(f) && !drag.smartSourceIds?.length
+        ? { platformsChanged: false, unchangedRoads: true, nodeOwnershipUnchanged: !!drag.waterNodeBefore } : {});
       scheduleRender();
     }
   } else if (['line', 'polygon', 'point', 'continue-pick'].includes(tool) || bridgeSelection) {
@@ -5146,10 +5204,17 @@ function endDrag() {
       const localMove = isWaterSurface(f) && !f.extensions?.svgSource &&
         !inserted && !drag.materializedSource && !sharedSnap && drag.ids?.length === 1 && !drag.smartSourceIds?.length;
       const options = localMove ? { nodeIds: new Set([drag.id]), geometryFeatureIds: [f.id],
-        railwaysUnchanged: true, unchangedRoads: true } : undefined;
+        railwaysUnchanged: true, unchangedRoads: true, nodeOwnershipUnchanged: !!drag.waterNodeBefore,
+        administrativeUnchanged: !!drag.waterNodeBefore } : undefined;
+      const journal = localMove && drag.waterNodeBefore ? currentHistoryJournal(history.length - 1) : null;
       drag.committing = true;
       if (inserted) markNodes(null, []);
       changed(inserted ? '插入节点' : '移动节点或对象', options);
+      // Any secondary topology change disables the incremental capture and
+      // must replay the complete history record as before.
+      if (journal && geometryHistoryIds === options.geometryFeatureIds)
+        recordHistoryDelta(journal, { waterNode: { featureId: f.id, nodeId: drag.id,
+          before: drag.waterNodeBefore, after: project.nodes[drag.id] } });
       committedNode = true;
     } catch (error) {
       project = historyCodec.restore(before);
@@ -5784,6 +5849,18 @@ $('grid').onchange = () => {
   render();
 };
 let historyWork = Promise.resolve();
+function applyHistoryPoint(entry, redo) {
+  if (redo) {
+    if (entry.nodeId) project.nodes[entry.nodeId] = { ...entry.point };
+    project.features.push(entry.feature);
+  } else {
+    project.features.pop();
+    if (entry.nodeId) delete project.nodes[entry.nodeId];
+    selected = selected.filter(id => id !== entry.feature.id);
+  }
+  return { pointOnly: true, appendOnly: redo, removedPoint: redo ? null : entry,
+    nodeIds: entry.nodeId ? new Set([entry.nodeId]) : null };
+}
 function replayLocalHistory(redo, stack) {
   const journal = localHistory;
   if (journal?.project !== project || journal.revision !== contentRevision ||
@@ -5810,20 +5887,16 @@ function replayLocalHistory(redo, stack) {
       else insertPlanetReference(project, reference, atlas.referenceOrder[atlas.referenceOrder.indexOf(reference.id) + 1]);
     }
     options = { planetReferenceIds: references.map(reference => reference.id), planetReferenceNamesOnly: entry.namesOnly };
+  } else if (entry.waterNode) {
+    const { featureId, nodeId, before, after } = entry.waterNode;
+    project.nodes[nodeId] = { ...(redo ? after : before) };
+    options = { nodeIds: new Set([nodeId]), geometryFeatureIds: [featureId],
+      railwaysUnchanged: true, unchangedRoads: true, nodeOwnershipUnchanged: true };
   } else if (entry.styles) {
     for (const item of entry.styles) item.feature.style = structuredClone(redo ? item.after : item.before);
     options = { styleFeatureIds: entry.styles.map(item => item.feature.id) };
   } else {
-    if (redo) {
-      if (entry.nodeId) project.nodes[entry.nodeId] = { ...entry.point };
-      project.features.push(entry.feature);
-    } else {
-      project.features.pop();
-      if (entry.nodeId) delete project.nodes[entry.nodeId];
-      selected = selected.filter(id => id !== entry.feature.id);
-    }
-    options = { pointOnly: true, appendOnly: redo, removedPoint: redo ? null : entry,
-      nodeIds: entry.nodeId ? new Set([entry.nodeId]) : null };
+    options = applyHistoryPoint(entry, redo);
   }
   if (!entry.name && !entry.references)
     setTool('select', false, { deferRender: true, preserveFill: !!fillUI?.isOpen(), railway: !!railwayUI?.isActive() });
@@ -5839,36 +5912,75 @@ function stepHistory(redo, preserveEngineering = false) {
     .then(async () => {
       const stack = redo ? future : history;
       if (!stack.length || draft.length || drag) return;
+      const target = stack.at(-1);
+      if (target.sessionHistory) {
+        const start = window.__ofmpTraceHistory && performance.now();
+        let options = target.options;
+        if (target.point) {
+          const entry = target.point;
+          // An intervening geometry patch may have replaced the live record.
+          // The id, rather than its JS object identity, still owns the tail.
+          if (!redo && project.features.at(-1)?.id !== entry.feature.id)
+            throw Error('历史记录中的对象与当前项目不一致');
+          if (!redo) entry.feature = project.features.at(-1);
+          options = applyHistoryPoint(entry, redo);
+        } else project[target.field] = redo ? target.after : target.before;
+        (redo ? history : future).push(stack.pop());
+        const refreshInspector = tool !== 'select' || !!nodeSet.size || !!referenceSelection;
+        if (!preserveEngineering && (target.point || (target.field === 'extent' && refreshInspector)))
+          setTool('select', false, { deferRender: true, preserveFill: !!fillUI?.isOpen(), railway: !!railwayUI?.isActive() });
+        changed(undefined, { ...options, replaying: true, refreshInspector });
+        if (start) (window.__ofmpHistoryTiming ||= []).push({ started: start, mode: 'delta',
+          nodes: target.point?.nodeId ? 1 : 0, features: target.point ? 1 : 0, changed: performance.now() - start });
+        return;
+      }
       if (!preserveEngineering && replayLocalHistory(redo, stack)) return;
       const before = project,
-        rev = contentRevision,
-        target = stack.at(-1);
+        rev = contentRevision;
       const trace = window.__ofmpTraceHistory ? { started: performance.now() } : null;
-      const {project:restored,data}=await restoreHistoryState(target,true);
-      if (trace) trace.restored = performance.now() - trace.started;
-      if (!restored || project !== before || contentRevision !== rev || draft.length || drag ||
+      const data = await readHistoryData(target);
+      if (!data || project !== before || contentRevision !== rev || draft.length || drag ||
           (redo ? future : history) !== stack) return;
-      (redo ? history : future).push(historyState());
+      const current = snapshot();
+      const currentRef = historyState();
       if (trace) trace.captured = performance.now() - trace.started;
+      const patch = historyCodec.prepareTransition(project, current, data);
+      if (trace) trace.diffed = performance.now() - trace.started;
+      const preferences = ['railwayTool','railwayLayout','platformTool','fill','smartFill','buildingGenerator','transformPreferences','referenceTransformPreferences','engineeringSettings','circle'];
+      const savedPreferences = preferences.filter(key => project.extensions?.[key] !== undefined)
+        .map(key => [key, project.extensions[key]]);
+      const realRailway = project.extensions?.display?.smoothRealRailway, defaults = project.defaults;
+      const affected = [...patch.changed.values()];
+      forgetNodeWindows(project, affected.map(item => item.before).filter(Boolean));
+      historyCodec.applyTransition(project, patch);
+      const restored = project;
+      (redo ? history : future).push(currentRef);
       stack.pop();
       let retainedPreferences=false;
       if (planetFileName && restored.name !== planetFileName) {
         restored.name = planetFileName;
         retainedPreferences = true;
       }
-      for(const key of ['railwayTool','railwayLayout','platformTool','fill','smartFill','buildingGenerator','transformPreferences','referenceTransformPreferences','engineeringSettings','circle'])if(before.extensions?.[key]!==undefined){
-        if(JSON.stringify(restored.extensions?.[key])!==JSON.stringify(before.extensions[key]))retainedPreferences=true;
-        restored.extensions[key]=structuredClone(before.extensions[key]);
+      for (const [key, value] of savedPreferences) {
+        if (patch.extKeys.has(key) && JSON.stringify(restored.extensions?.[key]) !== JSON.stringify(value)) retainedPreferences = true;
+        restored.extensions[key] = value;
       }
-      const realRailway = before.extensions?.display?.smoothRealRailway;
       if (realRailway !== undefined && realRailway !== restored.extensions?.display?.smoothRealRailway) {
         (restored.extensions.display ??= {}).smoothRealRailway = realRailway;
         retainedPreferences = true;
       }
-      if(before.defaults){if(JSON.stringify(restored.defaults)!==JSON.stringify(before.defaults))retainedPreferences=true;restored.defaults=structuredClone(before.defaults);}
-      project = restored;
+      if (defaults && Object.hasOwn(patch.fields, 'defaults')) {
+        if (JSON.stringify(restored.defaults) !== JSON.stringify(defaults)) retainedPreferences = true;
+        restored.defaults = defaults;
+      }
+      if (Object.hasOwn(patch.fields, 'references') || affected.some(({ before, after }) =>
+        before?.extensions?.svgSource || after?.extensions?.svgSource)) markSVGSourceChanged(project);
       syncSnapSettings();
-      primeAdministrativeTopology(project);
+      const nodeIds = new Set(patch.nodes.keys());
+      if (patch.extKeys.has('customLayers') || affected.some(({ before, after }) =>
+        isAdministrativeBoundary(before, project) || isAdministrativeBoundary(after, project)) ||
+        [...nodeIds].some(id => [...(tileCache.sourceNodeOwners?.get(id) || [])].some(owner =>
+          isAdministrativeBoundary(tileCache.sourceById?.get(owner), project)))) primeAdministrativeTopology(project);
       if (trace) trace.topology = performance.now() - trace.started;
       if (selected.length) {
         const available = new Set(project.features.map(f => f.id));
@@ -5876,9 +5988,20 @@ function stepHistory(redo, preserveEngineering = false) {
       }
       nodeSelection = null;
       continuing = null;
+      const refreshInspector = tool !== 'select' || !!nodeSet.size || !!referenceSelection;
       if (!preserveEngineering) setTool('select', false, { deferRender: true,preserveFill:!!fillUI?.isOpen(), railway:!!railwayUI?.isActive() });
-      changed(undefined,{replaying:true, ...(retainedPreferences?{}:{restoredData:data,restoredRef:target})});
+      const partialIndex = !patch.extKeys.size && !patch.styleContextChanged && !Object.hasOwn(patch.fields, 'styles');
+      const unchangedRoads = partialIndex && !patch.nodes.size && affected.every(({ before, after }) =>
+        before?.geometry !== 'line' && after?.geometry !== 'line');
+      const extentOnly = partialIndex && !isPlanet(project) && !nodeIds.size && !affected.length &&
+        Object.keys(patch.fields).length === 1 && Object.hasOwn(patch.fields, 'extent');
+      changed(undefined, { replaying: true, unchangedRoads, nodeIds, extentOnly, refreshInspector,
+        historyChanges: partialIndex ? patch.changed : null,
+        ...(retainedPreferences ? {} : { restoredData: data, restoredRef: target }) });
       if (trace) {
+        trace.mode = 'delta';
+        trace.nodes = patch.nodes.size;
+        trace.features = patch.changed.size;
         trace.changed = performance.now() - trace.started;
         (window.__ofmpHistoryTiming ||= []).push(trace);
       }
@@ -5912,15 +6035,21 @@ $('redo').onclick = async () => {
   if (mobile && mobileDrawing() && !$('androidRedoNode').disabled) return $('androidRedoNode').click();
   return engineeringUI?.isActive() && await engineeringUI.redo() || stepHistory(true);
 };
-$('projectName').onchange = (e) => edit(
-  () => (project.name = e.target.value.trim() || defaultMapName()),
-  '重命名地图', { projectName: !isPlanet(project) },
-);
+$('projectName').onchange = (e) => {
+  const name = e.target.value.trim() || defaultMapName();
+  const label = '重命名地图';
+  const options = { projectName: !isPlanet(project) };
+  if (sessionHistoryEnabled && options.projectName) setSessionHistoryField('name', name, label, options);
+  else edit(() => (project.name = name), label, options);
+};
 $('resize').onclick = () => {
   const width = +$('mapWidth').value,
     height = +$('mapHeight').value;
   if (![width, height].every((n) => Number.isFinite(n) && n > 0 && n <= 1e9)) return notify('请输入有效尺寸');
-  edit(() => (project.extent = { width, height }));
+  const extent = { width, height };
+  const options = !isPlanet(project) ? { extentOnly: true, railwaysUnchanged: true, administrativeUnchanged: true } : undefined;
+  if (sessionHistoryEnabled && options) setSessionHistoryField('extent', extent, '修改项目设置', options);
+  else edit(() => (project.extent = extent), undefined, options);
   fit();
 };
 async function saveFile(name, data, type = 'application/json') {
@@ -7871,6 +8000,16 @@ function updateEndpointHover(q) {
   } else updateOperationHint();
 }
 async function historyJump(index) {
+  if (sessionHistoryEnabled) {
+    if (index < 0 || index > history.length + future.length) return;
+    const redo = index > history.length;
+    for (let steps = Math.abs(index - history.length); steps > 0; steps--) {
+      const depth = history.length;
+      await stepHistory(redo);
+      if (depth === history.length) break;
+    }
+    return;
+  }
   const states = [...history, historyState(), ...[...future].reverse()];
   if (index < 0 || index >= states.length) return;
   const before = project,
@@ -8471,7 +8610,7 @@ advanced = installAdvanced({
     markNodes(feature, ids.filter((id) => allNodes(feature).includes(id)));
   },
   getRevision: () => contentRevision,
-  getHistory: () => ({ past: history, future, current: historyState() }),
+  getHistory: () => ({ past: history, future, current: sessionHistoryEnabled ? mobileHistoryCurrent : historyState() }),
   lastUndoState: () => history.at(-1),
   compactHistory: (replacements) => {
     for (const [data, ref] of replacements)

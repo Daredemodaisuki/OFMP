@@ -166,7 +166,7 @@ export function commitSnap(p, q, source) {
     y: q.y,
     ...(q.smartAttachment ? { smartAttachment: q.smartAttachment } : {}),
   });
-  if (q.kind === 'edge' || q.kind === 'smart-offset') return physicalPoint();
+  if (!q.targetId || q.kind === 'edge' || q.kind === 'smart-offset') return physicalPoint();
   const target = p.features.find((f) => f.id === q.targetId);
   if (!target || !compatibleSnap(source, target) || !canShare(source, target)) return physicalPoint();
   const id = q.kind === 'node' && p.nodes[q.nodeId] ? q.nodeId : insertAt(p, target, q);

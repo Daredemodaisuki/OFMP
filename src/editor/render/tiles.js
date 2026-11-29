@@ -5,7 +5,7 @@ import { drivingSide } from '../model/driving-side.js';
 import {featureOpacity}from'../model/layer-opacity.js';
 import { nodeWindow } from '../geometry/node-window.js';
 import { compareGrade } from '../geometry/paint-order.js';
-import { containsPoint } from '../geometry/rings.js';
+import { allNodes, containsPoint } from '../geometry/rings.js';
 import { gradeLookup } from '../geometry/structure-grade.js';
 import { roadPaintOrder } from '../state/settings.js';
 import { directionVisible } from './scale.js';
@@ -765,7 +765,7 @@ export class VectorTileCache {
     }
     return x === Infinity ? null : { x: x - padding, y: y - padding, x2: x2 + padding, y2: y2 + padding };
   }
-  markSourceDirty(project, revision, featureIds, nodeIds = []) {
+  markSourceDirty(project, revision, featureIds, nodeIds = [], nodeOwnershipUnchanged = false) {
     if (
       this.sourceProject !== project ||
       this.sourceFeatures !== project.features ||
@@ -790,7 +790,7 @@ export class VectorTileCache {
       if (feature) {
         // Station edits replace node chains. Register the new nodes too so
         // a subsequent shared-node drag invalidates every current owner.
-        if (nodeIds.length) this.indexSourceNodeOwners(feature);
+        if (nodeIds.length && !nodeOwnershipUnchanged) this.indexSourceNodeOwners(feature);
         const box = this.sourceBounds(project, feature);
         this.sourceDirty.set(id, { feature, box });
         this.sourceDirtyIndex.insert(id, feature, box);
@@ -800,6 +800,44 @@ export class VectorTileCache {
     this.sourceRevision = revision;
     this.sourceViews.clear();
     return true;
+  }
+  patchSourceHistory(project, revision, changes, nodeIds) {
+    if (this.sourceProject !== project || this.sourceRevision !== revision - 1 || !this.sourceIndex ||
+        changes.size > 1024 || [...changes.values()].some(({ before, after }) =>
+          before?.extensions?.svgSource || after?.extensions?.svgSource)) return false;
+    for (const [id, { before }] of changes)
+      if (this.sourceById.get(id) !== before) return false;
+    for (const [id, { before, after }] of changes) {
+      if (before) {
+        for (const node of allNodes(before)) {
+          const owners = this.sourceNodeOwners.get(node);
+          if (owners?.size === 1 && owners.has(id)) this.sourceNodeOwners.delete(node);
+          else owners?.delete(id);
+        }
+        for (const parent of this.sourceParentsOf.get(id) || []) {
+          const siblings = this.sourceChildrenOf.get(parent).filter(child => child !== id);
+          if (siblings.length) this.sourceChildrenOf.set(parent, siblings);
+          else this.sourceChildrenOf.delete(parent);
+        }
+        this.sourceParentsOf.delete(id);
+        this.sourceParentOf.delete(id);
+      }
+      if (after) {
+        this.sourceById.set(id, after);
+        this.indexSourceRelations(after);
+        this.indexSourceNodeOwners(after);
+      } else {
+        this.sourceById.delete(id);
+        this.sourceDirty.set(id, null);
+        this.sourceDirtyIndex.remove(id);
+      }
+    }
+    if (this.sourceFeatures !== project.features) {
+      this.sourceFeatures = project.features;
+      this.sourceLength = project.features.length;
+      this.sourcePaintOrder = new Map(project.features.map((feature, index) => [feature.id, index]));
+    }
+    return this.markSourceDirty(project, revision, changes.keys(), nodeIds, true);
   }
   appendSourcePoints(project, revision) {
     const fromRevision = this.sourceRevision, start = this.sourceLength;
@@ -882,6 +920,16 @@ export class VectorTileCache {
     for (const id of feature.nodes || []) add(id);
     for (const ring of feature.holes || []) for (const id of ring) add(id);
   }
+  indexSourceRelations(feature) {
+    const parent = feature.extensions?.smartMember?.parent || feature.extensions?.smartPart?.parent;
+    const parents = [...new Set([parent, ...smartMemberParts(feature).map(part => part.parent)].filter(Boolean))];
+    this.sourceParentsOf.set(feature.id, parents);
+    if (parent) this.sourceParentOf.set(feature.id, parent);
+    for (const id of parents) {
+      if (!this.sourceChildrenOf.has(id)) this.sourceChildrenOf.set(id, []);
+      this.sourceChildrenOf.get(id).push(feature.id);
+    }
+  }
   sourceCandidates(box) {
     const result = this.sourceIndex.query(box).filter((feature) => !this.sourceDirty.has(feature.id));
     result.push(...this.sourceDirtyIndex.query(box));
@@ -918,16 +966,7 @@ export class VectorTileCache {
       for (const feature of p.features) {
         const box = this.sourceBounds(p, feature);
         if (box) index.insert(feature, box);
-        const parent = feature.extensions?.smartMember?.parent || feature.extensions?.smartPart?.parent;
-        const parents = [...new Set([parent, ...smartMemberParts(feature).map((part) => part.parent)].filter(Boolean))];
-        this.sourceParentsOf.set(feature.id, parents);
-        if (parent) {
-          this.sourceParentOf.set(feature.id, parent);
-        }
-        for (const id of parents) {
-          if (!this.sourceChildrenOf.has(id)) this.sourceChildrenOf.set(id, []);
-          this.sourceChildrenOf.get(id).push(feature.id);
-        }
+        this.indexSourceRelations(feature);
         if (feature.extensions?.svgSource) {
           for (const id of feature.nodes || []) this.sourceSVGNodes.add(id);
           for (const ring of feature.holes || []) for (const id of ring) this.sourceSVGNodes.add(id);
