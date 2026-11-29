@@ -155,10 +155,14 @@ import { nearestOrthogonalGuide as findOrthogonalGuide, selectOrthogonalReferenc
 import { createSideRoads } from './editor/geometry/side-roads.js';
 import {
   layerMarkup,
+  layerTabsMarkup,
+  layerFilterMarkup,
+  layerTabGroups,
   sideRoadDialog,
   showForm,
   scaleMarkup,
 } from './editor/ui/editor-ui.js';
+import { LAYER_DOMAIN_ORDER } from './editor/model/layer-domain.js';
 import { COMMON_TYPES, LABEL_DEFAULT_PLACE, LABEL_TYPES, labelMetrics } from './editor/model/catalog.js';
 import { AutosaveController } from './editor/state/autosave.js';
 import { isRoad, isRail, defaultLevel, osmHighway } from './editor/model/catalog.js';
@@ -434,8 +438,15 @@ let contentRevision = 0,
   terminalGeometryRevision = 0,
   cameraRevision = 0,
   layerQuery = '',
+  layerDomainFilter = new Set(),
+  layerGroupFilter = null,
   lastSceneKey = '';
 let layerSearchOverlay = null;
+let layerFilterBar = null, layerTabsBar = null;
+function effectiveLayerDomains() {
+  return layerDomainFilter.size === 0 || layerDomainFilter.size === LAYER_DOMAIN_ORDER.length
+    ? null : new Set(layerDomainFilter);
+}
 let shortcutSpaceScopeKey;
 
 function syncShortcutSpaceScope() {
@@ -2575,6 +2586,13 @@ function panels() {
   // to do nothing).  Cropped local edits still use the normal layer renderer.
   if (!(isPlanet(project) && !planetUI?.isEditing?.())) {
     const list = $('layerList');
+    const domains = effectiveLayerDomains();
+    if (layerFilterBar) updateMarkup(layerFilterBar, layerFilterMarkup(domains));
+    if (!mobile && layerTabsBar) {
+      const groups = layerTabGroups(project, { domains, query: layerQuery });
+      if (layerGroupFilter && !groups.includes(layerGroupFilter)) layerGroupFilter = null;
+      updateMarkup(layerTabsBar, layerTabsMarkup(project, { domains, query: layerQuery, focusGroup: layerGroupFilter }));
+    }
     updateMarkup(list, layerMarkup(project, {
       active,
       hidden,
@@ -2583,6 +2601,8 @@ function panels() {
       expanded: expandedGroups,
       query: layerQuery,
       mobile,
+      domains,
+      focusGroup: mobile ? null : layerGroupFilter,
     }));
     if (mobile) list.closest('.layers').classList.toggle('android-layer-target', mobileLayerTarget);
     if (mobile) refreshAndroidLayerColumns(list);
@@ -8793,14 +8813,57 @@ if (mobile) {
 }
 search.setAttribute('aria-label', '搜索图层');
 document.querySelector('.layer-actions').after(search);
+layerFilterBar = document.createElement('div');
+layerFilterBar.id = 'layerFilter';
+layerFilterBar.className = 'layer-filter';
+layerFilterBar.setAttribute('role', 'toolbar');
+layerFilterBar.setAttribute('aria-label', '图层筛选');
+search.after(layerFilterBar);
+layerFilterBar.onclick = (event) => {
+  if (event.target.closest('[data-layer-clear]')) {
+    layerDomainFilter.clear();
+    layerGroupFilter = null;
+    panels();
+    return;
+  }
+  const button = event.target.closest('[data-layer-domain]');
+  if (!button) return;
+  const domain = button.dataset.layerDomain;
+  const current = effectiveLayerDomains();
+  if (!current) layerDomainFilter = new Set([domain]);
+  else if (current.has(domain)) {
+    current.delete(domain);
+    layerDomainFilter = current;
+  } else {
+    current.add(domain);
+    layerDomainFilter = current;
+  }
+  panels();
+};
 if (mobile) {
   const columns = document.createElement('div');
   columns.className = 'android-layer-columns';
   const categories = document.createElement('nav');
   categories.className = 'android-layer-categories';
   categories.setAttribute('aria-label', '图层类别');
-  search.after(columns);
+  layerFilterBar.after(columns);
   columns.append(categories, $('layerList'));
+} else {
+  const browser = document.createElement('div');
+  browser.className = 'layer-browser';
+  layerTabsBar = document.createElement('nav');
+  layerTabsBar.id = 'layerTabs';
+  layerTabsBar.className = 'layer-tabs';
+  layerTabsBar.setAttribute('aria-label', '图层类别');
+  layerTabsBar.onclick = (event) => {
+    const button = event.target.closest('[data-layer-tab]');
+    if (!button) return;
+    layerGroupFilter = button.dataset.layerTab === '__all__' ? null : button.dataset.layerTab;
+    panels();
+    document.getElementById('layerSearch')?.blur();
+  };
+  layerFilterBar.after(browser);
+  browser.append(layerTabsBar, $('layerList'));
 }
 search.oninput = () => {
   layerQuery = search.value;
