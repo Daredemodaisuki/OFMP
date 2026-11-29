@@ -10,6 +10,7 @@ import { gradeLookup } from '../geometry/structure-grade.js';
 import { roadPaintOrder } from '../state/settings.js';
 import { directionVisible } from './scale.js';
 import { category } from '../model/model.js';
+import { multipolygonMemberWayIds } from './relation.js';
 import { labelMetrics } from '../model/catalog.js';
 import { isRoad } from '../model/catalog.js';
 import { settings, minimumZoom, osmZoom, defaultPriority } from '../state/settings.js';
@@ -1056,9 +1057,13 @@ export class VectorTileCache {
       sourceFeatures = [],
       geometry = new SpatialTiles(512 / scale),
       sourceGeometry = new SpatialTiles(512 / scale),
-      decorations = retainedLabels || new SpatialTiles(512 / scale);
+      decorations = retainedLabels || new SpatialTiles(512 / scale),
+      multipolygonMembers = multipolygonMemberWayIds(p);
     for (const feature of p.features) {
       if (!visible(feature)) continue;
+      // Multipolygon outers/inners are geometry for the relation. Painting them
+      // as ordinary features would cover the hole and double-fill the area.
+      if (multipolygonMembers.has(feature.id)) continue;
       if (feature.extensions?.svgSource) sourceFeatures.push(feature);
       else if (geometryVisibleAtZoom(p, feature, zoom)) {
         geometryFeatures.push(feature);

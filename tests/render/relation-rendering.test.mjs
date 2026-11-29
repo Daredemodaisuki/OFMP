@@ -56,6 +56,34 @@ test('stitchChains joins outer ways and reports open chains', () => {
   assert.equal(open.open.length, 2);
 });
 
+test('drawn areas that close implicitly still stitch into a multipolygon', () => {
+  const project = createProject();
+  putNodes(project, [
+    ['n1', 0, 0], ['n2', 10, 0], ['n3', 10, 10], ['n4', 0, 10],
+    ['i1', 2, 2], ['i2', 8, 2], ['i3', 8, 8], ['i4', 2, 8],
+  ]);
+  // The drawing tool keeps the closing edge implicit: no repeated first node.
+  const outer = addFeature(project, 'water', ['n1', 'n2', 'n3', 'n4'].map((id) => ({ id, x: 0, y: 0 })));
+  const inner = addFeature(project, 'water', ['i1', 'i2', 'i3', 'i4'].map((id) => ({ id, x: 0, y: 0 })));
+  assert.equal(outer.geometry, 'polygon');
+  assert.notEqual(outer.nodes[0], outer.nodes.at(-1));
+  project.relations.push({
+    id: 'mp',
+    tags: { type: 'multipolygon', natural: 'water' },
+    members: [
+      { type: 'way', ref: outer.id, role: 'outer' },
+      { type: 'way', ref: inner.id, role: 'inner' },
+    ],
+  });
+  const relation = project.relations[0];
+  const geometry = relationGeometry(project, relation);
+  assert.equal(geometry.error, null);
+  assert.equal(geometry.rings.length, 1);
+  assert.deepEqual(geometry.rings[0].nodes, ['n1', 'n2', 'n3', 'n4', 'n1']);
+  assert.equal(geometry.rings[0].holes.length, 1);
+  assert.match(relationMarkup(project, relation, { scale: 1 }), /fill-rule="evenodd"/);
+});
+
 test('multipolygon geometry stitches outer ways and assigns the inner hole', () => {
   const { project, relation } = multipolygonFixture();
   const geometry = relationGeometry(project, relation);

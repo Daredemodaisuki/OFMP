@@ -48,8 +48,12 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
   // road draw must land on the page that exposes that workflow.
   const remembered = sameContext && previous.tab !== 'attributes' ? previous.tab : null;
   const objectContext = ['object', 'part', 'reference'].includes(context(identity));
-  let selected = (objectContext && rememberedTab()) || remembered || preferred;
+  let selected = (objectContext && navigation.remember !== false && rememberedTab()) || remembered || preferred;
   if (navigation.force) selected = preferred;
+  // Relations opt into a fresh primary page whenever the inspected relation
+  // changes, so a lake always opens on its area page rather than inheriting the
+  // previous object's tab.
+  if (navigation.resetOnIdentity && previous && previous.identity !== identity) selected = preferred;
   // A new road-drawing session is a deliberate navigation action.  Do not
   // carry a previously selected object page into the road controls, but
   // keep the user's page after ordinary redraws of the same session.
@@ -84,9 +88,20 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
     fill: '填充',
     tools: '工具',
   };
+  // Relations reuse the object inspector with a leading semantic page (for a
+  // lake multipolygon that page is the area layer) plus a type pill.
+  const primary = navigation.primary;
+  if (primary?.key) names[primary.key] = primary.label;
   const nav = document.createElement('div');
   nav.className = 'property-tabs';
   nav.setAttribute('role', 'tablist');
+  if (navigation.badge?.label) {
+    const badge = document.createElement('span');
+    badge.className = 'property-tab-badge';
+    badge.textContent = navigation.badge.label;
+    if (navigation.badge.color) badge.style.setProperty('--relation-color', navigation.badge.color);
+    nav.append(badge);
+  }
   const panes = new Map();
   container.replaceChildren(nav);
   const activate = (key, manual = false) => {
@@ -94,6 +109,7 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
     choices.set(container, { identity, tab: key });
     for (const [id, pane] of panes) pane.hidden = id !== key;
     for (const button of nav.children) {
+      if (!button.dataset.tab) continue;
       button.classList.toggle('active', button.dataset.tab === key);
       button.setAttribute('aria-selected', String(button.dataset.tab === key));
     }
@@ -101,7 +117,10 @@ export function propertyTabs(container, preferred = 'road', identity = '', navig
   };
   // Keep the inspector navigation stable across object types.  Workflow-only
   // pages and common pages always have the same visual order.
-  const order = ['road', 'properties', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer'];
+  const order = [
+    ...(primary?.key ? [primary.key] : []),
+    'road', 'properties', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer',
+  ];
   for (const key of order.filter((key) => groups.has(key))) {
     const children = groups.get(key);
     const pane = document.createElement('section');

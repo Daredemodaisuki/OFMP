@@ -1,5 +1,6 @@
 import { isTextFeature } from '../model/catalog.js';
 import { isLegacyAdminRelation, relationMembers } from '../model/relation-model.js';
+import { isAreaRing } from '../geometry/stitch.js';
 import { osmRef, parseRef } from './ref.js';
 
 const oidOf = (value) => {
@@ -23,6 +24,9 @@ const wayEntry = (feature) => ({
   id: feature.id,
   oid: oidOf(feature),
   nodes: [...(feature.nodes || [])],
+  // OSM requires area ways to repeat the first node; drawn areas keep the
+  // closing edge implicit, so the exporter has to normalise it.
+  closed: isAreaRing(feature),
   holes: feature.holes ? structuredClone(feature.holes) : [],
   tags: { ...(feature.tags || {}) },
   osm: feature.osm || null,

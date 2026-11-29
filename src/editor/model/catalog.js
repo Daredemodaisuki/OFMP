@@ -447,6 +447,9 @@ export const BASE_CATEGORIES = [
   {id: "custom_line", name: "自定义线", geometry: "line", group: "自定义", order: 50, osm: {}},
   {id: "custom_polygon", name: "自定义面", geometry: "polygon", group: "自定义", order: 50, osm: {}},
   {id: "custom_text", name: "自定义文本", type: "text", geometry: "point", group: "自定义", order: 80, osm: {}},
+  // Geometry of a multipolygon outer/inner member. It has no paint of its own:
+  // the relation draws the area and members are edited through it.
+  {id: "relation_part", name: "关系成员", geometry: "polygon", group: "自定义", order: 99, internal: true, osm: {}},
 
   {id: "svg_path", name: "SVG 路径", group: "矢量对象", geometry: "line", order: 1},
   {id: "svg_text", group: "矢量对象", name: "SVG 文字", geometry: "point", order: 1},

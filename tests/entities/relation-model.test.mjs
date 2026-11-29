@@ -254,6 +254,10 @@ test('multipolygon rings are ordered per role and open rings are reported', () =
   assert.equal(ends[0].some((node) => ends[1].includes(node)), true);
 
   relation.members.pop();
+  // A drawn area closes implicitly; only an explicitly open face is an open
+  // way member, which is what this check is about.
+  const remaining = project.features.find((feature) => feature.id === relation.members[0].ref);
+  remaining.openPath = true;
   assert.equal(
     validateRelation(project, relation).some((issue) => issue.code === 'multipolygon-open-ring'),
     true,

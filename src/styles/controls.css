@@ -170,6 +170,18 @@ body :is(input[type='number'])::-webkit-outer-spin-button {
 .workspace aside :is(.property-tabs, .transform-tabs) button:hover { background: var(--studio-panel, #222a30); color: var(--ui-field-text); }
 .workspace aside :is(.property-tabs, .transform-tabs) button.active,
 .workspace aside :is(.property-tabs, .transform-tabs) button.active:hover { background: var(--studio-panel, #222a30); border-bottom-color: #57b68c; color: var(--ui-field-text); }
+.workspace aside .property-tab-badge {
+  flex: 0 0 auto;
+  align-self: center;
+  margin: 0 8px 0 2px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--relation-color, #3b7dd8);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
 .workspace aside .property-tab-pane {
   margin-top: var(--ui-space-sm);
   padding-top: 0;

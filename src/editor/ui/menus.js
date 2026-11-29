@@ -126,6 +126,8 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
         ['全选', 'selectAll', 'Ctrl+A'],
         null,
         ['关系…', 'relations'],
+        ['创建多面关系…', 'multipolygonCreate'],
+        ['更新多面关系…', 'multipolygonUpdate'],
         ['自由变换…', 'freeTransform'],
         ['水平翻转', 'flipHorizontal'],
         ['垂直翻转', 'flipVertical'],

@@ -5,11 +5,19 @@ import { canvasColor } from './editor/model/style-theme.js';
 import {installFillTool} from './editor/ui/fill-tool.js';
 import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
-import { installRelationPanel } from './editor/ui/relation-panel.js';
+import { installRelationPanel, relationTypeColor, relationTypeLabel } from './editor/ui/relation-panel.js';
 import { hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup } from './editor/render/relation.js';
-import { relationTypeOf } from './editor/model/relation-catalog.js';
+import { relationAreaCategory, relationTypeOf } from './editor/model/relation-catalog.js';
 import { assemblyLayerMarkup } from './editor/render/assembly.js';
 import { deleteRelation } from './editor/relation/commands.js';
+import {
+  createMultipolygon,
+  updateMultipolygon,
+  multipolygonRelationsForWays,
+  convertFeatureToMultipolygon,
+  appendInnerWay,
+  relationAreaFeature,
+} from './editor/relation/multipolygon.js';
 import {isAdministrativePlace,isAdministrativeBoundary,adminLevel,boundaryCategory,
   setAdminRelation,maintainAdministrativeBoundaries,primeAdministrativeTopology,remapAdministrativeSelection} from './editor/model/administrative-boundaries.js';
 import { issueMarker } from './editor/render/issue-marker.js';
@@ -126,7 +134,7 @@ import {
   waterSurfaceLayout,
 } from './editor/geometry/water-surfaces.js';
 import { selectionMarkup, sourceSelectionMarkup, geometryPreviewMarkup } from './editor/render/geometry-preview.js';
-import { holePreview, applyAreaResult } from './editor/geometry/area-operations.js';
+import { holePreview } from './editor/geometry/area-operations.js';
 import { operationHint, shortcutLabel } from './editor/ui/operation-hints.js';
 import { INTERFACE_COMPONENTS, applyInterfaceSettings } from './editor/state/interface-components.js';
 import { exportFileBase, projectFileName, exportDimensions, createRasterPDF, createTIFF, dataURLBytes, bytesDataURL } from './editor/render/map-export.js';
@@ -2651,8 +2659,37 @@ function panels() {
     propertyTabs($('properties'),'road',`side-range:${selected.join(',')}`);
     return;
   }
-  if (!selected.length && selectedRelations.length && relationUI?.renderInspector($('properties')))
-    return;
+  if (!selected.length && selectedRelations.length) {
+    const relation = (project.relations || []).find((item) => item.id === selectedRelations[0]);
+    const relationTabs = !mobile && !!relation;
+    if (relationUI?.renderInspector($('properties'), { tabs: relationTabs })) {
+      if (relationTabs) {
+        // The relation inspector matches ordinary objects: a semantic page
+        // (the area layer, e.g. 湖泊 / 水面), the object page (members) and the
+        // layer page. Relations without an area category keep just the first two.
+        const areaId = relationAreaCategory(relation);
+        if (areaId) {
+          const layerPanel = document.createElement('div');
+          layerPanel.className = 'layer-properties';
+          $('properties').append(layerPanel);
+          appendLayerProperties([areaId], layerPanel);
+        }
+        groupedPropertyTabs($('properties'), 'relation', `relation:${relation.id}`, {
+          hasSelection: true,
+          showTransform: false,
+          showLayer: !!areaId,
+          remember: false,
+          resetOnIdentity: true,
+          primary: { key: 'relation', label: areaId ? category(areaId)?.name || areaId : '标签' },
+          badge: {
+            label: relationTypeLabel(relationTypeOf(relation)),
+            color: relationTypeColor(relationTypeOf(relation)),
+          },
+        });
+      }
+      return;
+    }
+  }
   const selectionBadge = $('selectionBadge');
   if (selectionBadge) selectionBadge.textContent =
     referenceSelection ? '图片' : selectedRelations.length
@@ -3068,6 +3105,73 @@ function deleteSelectedRelations() {
     for (const id of selectedRelations) deleteRelation(project, id);
     selectedRelations = [];
   }, '删除关系');
+}
+
+// Drawn areas close implicitly (no duplicated last node), so a polygon without
+// `openPath` is a valid ring even when its first and last node differ. Closed
+// lines and imported areas repeat the first node instead.
+const isClosedWay = (feature) => {
+  if (!feature || !['line', 'polygon'].includes(feature.geometry)) return false;
+  const nodes = feature.nodes;
+  if (!Array.isArray(nodes) || nodes.length < 3) return false;
+  if (feature.geometry === 'polygon' && !feature.openPath) return true;
+  return nodes[0] === nodes.at(-1);
+};
+function selectedWayFeatures() {
+  return selectedFeatures().filter((feature) =>
+    feature && ['line', 'polygon'].includes(feature.geometry) && editable(feature));
+}
+function selectedMultipolygonRelation() {
+  const direct = selectedRelations
+    .map((id) => (project.relations || []).find((relation) => relation.id === id))
+    .find((relation) => relation && relationTypeOf(relation) === 'multipolygon');
+  if (direct) return direct;
+  const ways = selectedWayFeatures();
+  if (!ways.length) return null;
+  const candidates = multipolygonRelationsForWays(project, ways.map((feature) => feature.id));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+function createMultipolygonCommand() {
+  const ways = selectedWayFeatures();
+  if (!ways.length) return notify('请选择至少一条闭合线');
+  if (ways.some((feature) => !isClosedWay(feature)))
+    return notify('存在未闭合的线，无法创建多面关系');
+  const created = { id: null };
+  const ok = edit(() => {
+    created.id = createMultipolygon(project, ways.map((feature) => feature.id)).id;
+  }, '创建多面关系');
+  if (ok && created.id) {
+    selectRelationIds([created.id]);
+    notify('已创建多面关系');
+  }
+}
+function updateMultipolygonCommand() {
+  const relation = selectedMultipolygonRelation();
+  if (!relation) {
+    const ways = selectedWayFeatures();
+    const candidates = ways.length
+      ? multipolygonRelationsForWays(project, ways.map((feature) => feature.id)) : [];
+    return notify(candidates.length > 1
+      ? '选中的线属于多个多面关系，请先选中其中一条关系'
+      : '请选择多面关系或它的成员线');
+  }
+  const extra = selectedWayFeatures().map((feature) => feature.id);
+  const ok = edit(() => {
+    updateMultipolygon(project, relation.id, extra);
+  }, '更新多面关系');
+  if (ok) {
+    selectRelationIds([relation.id]);
+    notify('已更新多面关系');
+  }
+}
+function multipolygonContextItems() {
+  const ways = selectedWayFeatures();
+  const relation = selectedMultipolygonRelation();
+  const items = [];
+  if (ways.length && ways.every(isClosedWay))
+    items.push({ label: '创建多面关系…', action: createMultipolygonCommand });
+  if (relation) items.push({ label: '更新多面关系…', action: updateMultipolygonCommand });
+  return items.length ? [...items, { separator: true }] : [];
 }
 
 function deleteSelected() {
@@ -5359,16 +5463,25 @@ function finish(closeArea = false) {
   }
   if (holeTarget) {
     const id = holeTarget,
-      points = draft.map((q) => ({ x: q.x, y: q.y })),
-      f = featureById(id);
+      points = draft.map((q) => ({ x: q.x, y: q.y }));
     try {
-      const result = holePreview(project, f, points);
+      const relationTarget = (project.relations || []).find((item) =>
+        item.id === id && relationTypeOf(item) === 'multipolygon') || null;
+      const f = featureById(id);
+      if (!relationTarget && (!f || f.geometry !== 'polygon')) throw Error('请选择一个面');
+      const existing = relationTarget || multipolygonRelationsForWays(project, [id])[0] || null;
+      // Validate against the current area: an existing relation shows its own
+      // rings, a plain area keeps using its feature holes until it is converted.
+      holePreview(project, existing ? relationAreaFeature(project, existing, points[0]) : f, points);
+      let targetId = null;
       if (
         edit(() => {
-          selected = applyAreaResult(project, [id], result).map((f) => f.id);
+          const relation = existing || convertFeatureToMultipolygon(project, id);
+          appendInnerWay(project, relation.id, points);
+          targetId = relation.id;
         }, '绘制孔洞')
       )
-        setTool('select');
+        selectRelationIds([targetId]);
     } catch (e) {
       notify(e.message);
     }
@@ -7279,6 +7392,8 @@ function runCommand(action) {
   if (action === 'breakPaths') return disconnectSelected();
   if (action === 'inspector') return !mobile && sidebars.toggleRight();
   if (action === 'relations') return relationUI?.open();
+  if (action === 'multipolygonCreate') return createMultipolygonCommand();
+  if (action === 'multipolygonUpdate') return updateMultipolygonCommand();
   if (action === 'contentPanel') return sidebars.toggleLeft();
   if (action === 'draw') {
     planetUI?.toMap();
@@ -7290,7 +7405,18 @@ function runCommand(action) {
   if (action === 'chooseLayer') return layerPicker.open();
   if (advanced?.command(action)) return;
   if (action === 'hole') {
+    const relation = selectedRelations.length === 1
+      ? (project.relations || []).find((item) =>
+        item.id === selectedRelations[0] && relationTypeOf(item) === 'multipolygon')
+      : null;
     const f = featureById(selected[0]);
+    if (relation) {
+      active = relationAreaCategory(relation) || 'park';
+      setTool('polygon', true);
+      holeTarget = relation.id;
+      render();
+      return;
+    }
     if (selected.length !== 1 || f?.geometry !== 'polygon') return notify('请选择一个面');
     active = f.category;
     setTool('polygon', true);
@@ -7486,6 +7612,13 @@ map.addEventListener('contextmenu', (e) => {
     return showMenu(
       [
         ...relationContextItems(q),
+        ...(selectedMultipolygonRelation()
+          ? [
+            { label: '绘制孔洞', action: () => runCommand('hole') },
+            { label: '更新多面关系…', action: updateMultipolygonCommand },
+            { separator: true },
+          ]
+          : []),
         ...arrangeContextMenu([
           {label:'插入节点',disabled:!nearestModifierNodeTarget('insert',q),action:()=>insertNodeAt(q)},
           { label: '粘贴到当前图层', shortcut: 'Ctrl+V', action: () => nodeClipboardAction('v') },
@@ -7507,6 +7640,7 @@ map.addEventListener('contextmenu', (e) => {
   render();
   panels();
   const items = [
+    ...multipolygonContextItems(),
     {label:'自由变换…',action:()=>runCommand('freeTransform')},
     ...(f.category === 'svg_text'
       ? [{ label: '转换为地名', action: () => edit(() => transferObjects(project, [f], 'label_suburb')) }]
@@ -9372,7 +9506,9 @@ function installAndroidSelectionBar() {
     const commands = (nodeMode ? moreItems.slice(1, 3) : moreItems).map(([command, label, icon]) => ({
       label, icon: editorToolIcon(icon),
       disabled: command === 'boolean' ? areas.length < 2 :
-        command === 'hole' ? features.length !== 1 || areas.length !== 1 : !commandEnabled(command),
+        command === 'hole'
+          ? !(features.length === 1 && areas.length === 1) && !selectedMultipolygonRelation()
+          : !commandEnabled(command),
       action: () => { sidebars.closeMobile(); runCommand(command);  },
     }));
     if (!nodeMode) {

@@ -5,6 +5,8 @@ globalThis.crypto ||= webcrypto;
 
 const { createProject, addFeature } = await import('../../src/editor/model/model.js');
 const { validateRelation, validateRelations } = await import('../../src/editor/relation/validate.js');
+const { createMultipolygon } = await import('../../src/editor/relation/multipolygon.js');
+const { relationConnectivity } = await import('../../src/editor/relation/tools.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -155,4 +157,16 @@ test('identical relations are reported as duplicates', () => {
     .filter((issue) => issue.code === 'duplicate-relation')
     .map((issue) => issue.relationId);
   assert.deepEqual(duplicates, ['route-b']);
+});
+
+test('a drawn area with an implicit closing edge is a closed multipolygon ring', () => {
+  const project = createProject();
+  // 手绘面：nodes 不重复首节点，靠隐式闭合边成环。
+  const outer = addFeature(project, 'water', points([0, 0], [20, 0], [20, 20], [0, 20]));
+  const inner = addFeature(project, 'water', points([5, 5], [10, 5], [10, 10], [5, 10]));
+  const relation = createMultipolygon(project, [outer.id, inner.id]);
+  const report = relationConnectivity(project, relation);
+  assert.equal(report.wayCount, 2);
+  assert.equal(report.openChains, 0);
+  assert.equal(codes(project, relation.id).includes('multipolygon-open-ring'), false);
 });

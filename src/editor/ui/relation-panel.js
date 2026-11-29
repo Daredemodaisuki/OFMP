@@ -46,6 +46,8 @@ const TYPE_COLORS = {
 };
 
 const typeLabel = (type) => TYPE_LABELS[type] || type || '关系';
+export const relationTypeLabel = typeLabel;
+export const relationTypeColor = (type) => TYPE_COLORS[type] || '#6b7280';
 const shortId = (id) => String(id || '').slice(0, 8);
 const featureOf = (project, id) => (project?.features || []).find((feature) => feature.id === id) || null;
 
@@ -252,7 +254,10 @@ function installStyles() {
     .relation-parents { display: flex; gap: 6px; flex-wrap: wrap; }
     .relation-inspector .relation-section { margin-top: 8px; }
     .relation-inspector-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .relation-inspector-head .relation-row-meta { margin: 0; }
     .relation-inspector-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .relation-primary .relation-name-field { display: block; margin-bottom: 6px; }
+    .relation-primary .relation-section { margin-top: 8px; }
   `;
   document.head.append(style);
 }
@@ -491,17 +496,17 @@ export function installRelationPanel(deps) {
     }
   }
 
-  function commitTags() {
-    const relation = relationOf(currentId);
-    if (!relation || isLegacyAdminRelation(relation) || lockedNow()) return;
+  function commitTags(root = dialog, relationId = currentId) {
+    const relation = relationOf(relationId);
+    if (!relation || isLegacyAdminRelation(relation) || relationLocked(project(), relation)) return;
     const tags = {};
-    for (const row of dialog.querySelectorAll('.relation-tag-row')) {
+    for (const row of root.querySelectorAll('.relation-tag-row')) {
       const key = row.querySelector('[data-tag-key]')?.value?.trim();
       const value = row.querySelector('[data-tag-value]')?.value ?? '';
       if (key) tags[key] = value;
     }
     if (!tags.type) tags.type = relationTypeOf(relation) || relation.type || 'multipolygon';
-    withEdit(() => setRelationTags(project(), currentId, tags), '修改关系标签');
+    withEdit(() => setRelationTags(project(), relationId, tags), '修改关系标签');
   }
 
   function onChange(event) {
@@ -531,7 +536,13 @@ export function installRelationPanel(deps) {
     if (event.target.matches('[data-tag-key],[data-tag-value]')) commitTags();
   }
 
-  function renderInspector(container) {
+  /**
+   * Right-sidebar inspector for the selected relation. With `tabs` the panel
+   * becomes three pages that match ordinary objects: the area/primary page
+   * (name + tags), the object page (members/validation) and the layer page
+   * appended by the caller. Without tabs (mobile) the flat list is kept.
+   */
+  function renderInspector(container, { tabs = false } = {}) {
     installStyles();
     const p = project();
     const id = deps.getSelectedRelationIds()[0];
@@ -540,35 +551,81 @@ export function installRelationPanel(deps) {
     const type = relationTypeOf(relation);
     const legacy = isLegacyAdminRelation(relation);
     const locked = relationLocked(p, relation);
+    const readOnly = legacy || locked;
     const members = relationMembers(p, relation);
     const issues = validateRelation(p, relation);
-    container.innerHTML = `<div class="relation-inspector">
-      <div class="relation-inspector-head">
-        <span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>
-        <strong>${esc(relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type))}</strong>
-      </div>
-      <p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}${locked ? ' · 已锁定' : ''}</p>
-      <div class="relation-inspector-actions">
+    const notes = `${legacy ? '<p class="relation-note">旧行政关系由行政工具维护，成员由地名和边界派生，不能直接编辑。</p>' : ''}${locked ? '<p class="relation-note">该关系所在图层已锁定，只能查看。</p>' : ''}`;
+    const title = relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type);
+    const badge = `<span class="relation-type-badge" style="--relation-color:${esc(TYPE_COLORS[type] || '#6b7280')}">${esc(typeLabel(type))}</span>`;
+    const meta = `<p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}${locked ? ' · 已锁定' : ''}</p>`;
+    const actions = `<div class="relation-inspector-actions">
         <button type="button" data-inspector-edit>编辑关系…</button>
         <button type="button" data-inspector-members>选择成员</button>
         <button type="button" data-inspector-zoom>缩放到关系</button>
         <button type="button" data-inspector-delete ${locked ? 'disabled' : ''}>删除</button>
-      </div>
-      <div class="relation-section"><h3>成员</h3>
+      </div>`;
+    const memberList = `<div class="relation-section"><h3>成员（${members.length}）</h3>
         <ul class="relation-issues">${members.map((member) =>
           `<li>${esc(member.type)} · ${esc(memberLabel(p, member))}${member.role ? ` · ${esc(member.role)}` : ''}</li>`).join('') || '<li>暂无成员</li>'}</ul>
-      </div>
-      <div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>
-    </div>`;
-    container.querySelector('[data-inspector-edit]').onclick = () => open(relation.id);
-    container.querySelector('[data-inspector-members]').onclick = () =>
-      deps.setSelectedFeatures(memberFeatureIds(p, members));
-    container.querySelector('[data-inspector-zoom]').onclick = () => deps.zoomToRelations([relation.id]);
-    container.querySelector('[data-inspector-delete]').onclick = () => {
-      if (locked) return deps.notify('该关系所在图层已锁定，只能查看');
-      deps.edit(() => deleteRelation(p, relation.id), '删除关系');
-      deps.setSelectedRelations([]);
-      deps.refresh();
+      </div>`;
+    const validation = `<div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>`;
+    const nameField = `<label class="name-generator-field relation-name-field">名称<span class="name-generator-input-wrap"><input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名" ${locked ? 'disabled' : ''}></span></label>`;
+    if (!tabs) {
+      container.innerHTML = `<div class="relation-inspector">
+        <div class="relation-inspector-head">${badge}<strong>${esc(title)}</strong></div>
+        ${meta}${actions}${memberList}${validation}
+      </div>`;
+    } else {
+      container.innerHTML = `
+        <div class="relation-primary" data-panel="relation">
+          ${notes}${nameField}${tagsMarkup(relation, readOnly)}
+        </div>
+        <div class="relation-object" data-panel="properties">
+          <div class="relation-inspector-head">${badge}${meta}</div>
+          ${actions}${memberList}${validation}${parentsMarkup(p, relation)}
+        </div>`;
+    }
+    const stillSelected = () => deps.getSelectedRelationIds().includes(relation.id);
+    container.onclick = (event) => {
+      if (!stillSelected()) return;
+      const button = event.target.closest('button');
+      if (!button) return;
+      if (button.dataset.tagAdd !== undefined) {
+        container.querySelector('.relation-tags')?.insertAdjacentHTML(
+          'beforeend',
+          '<div class="relation-tag-row"><input data-tag-key placeholder="键"><span>=</span><input data-tag-value placeholder="值"><button type="button" data-tag-remove>×</button></div>',
+        );
+        return;
+      }
+      if (button.dataset.tagRemove !== undefined) {
+        button.closest('.relation-tag-row')?.remove();
+        commitTags(container, relation.id);
+        return;
+      }
+      if (button.dataset.inspectorEdit !== undefined) return open(relation.id);
+      if (button.dataset.inspectorMembers !== undefined)
+        return deps.setSelectedFeatures(memberFeatureIds(p, members));
+      if (button.dataset.inspectorZoom !== undefined) return deps.zoomToRelations([relation.id]);
+      if (button.dataset.inspectorDelete !== undefined) {
+        if (locked) return deps.notify('该关系所在图层已锁定，只能查看');
+        deps.edit(() => deleteRelation(p, relation.id), '删除关系');
+        deps.setSelectedRelations([]);
+        deps.refresh();
+      }
+    };
+    container.onchange = (event) => {
+      if (!stillSelected()) return;
+      if (event.target.matches('[data-relation-name]')) {
+        if (readOnly) return;
+        const value = event.target.value;
+        deps.edit(() => {
+          const live = relationOf(relation.id);
+          if (live) live.name = value.trim();
+        }, '修改关系名称');
+        return;
+      }
+      if (event.target.matches('[data-tag-key],[data-tag-value]'))
+        commitTags(container, relation.id);
     };
     return true;
   }

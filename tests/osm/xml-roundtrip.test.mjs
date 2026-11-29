@@ -191,6 +191,52 @@ test('invalid exports are rejected instead of silently writing wrong coordinates
   );
 });
 
+test('drawn areas export with an explicit closing node', () => {
+  const project = createProject();
+  const lake = addFeature(project, 'water', [
+    { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 },
+  ]);
+  assert.notEqual(lake.nodes[0], lake.nodes.at(-1), 'fixture uses implicit closure');
+
+  const result = exportOsmXml(project, {
+    topLeft: { lon: 10, lat: 10 },
+    bottomRight: { lon: 10.01, lat: 9.99 },
+  });
+  const refs = [...result.xml.matchAll(/<nd ref="(-?\d+)"\/>/g)].map((match) => match[1]);
+  assert.equal(refs.length, lake.nodes.length + 1);
+  assert.equal(refs[0], refs.at(-1));
+
+  const again = importOsmXml(result.xml).project;
+  const area = again.features.find((feature) => feature.tags?.natural === 'water');
+  assert.equal(area.geometry, 'polygon');
+});
+
+test('derived inner ways close their rings as well', () => {
+  const project = createProject();
+  const lake = addFeature(project, 'water', [
+    { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 },
+  ]);
+  const hole = [
+    { x: 20, y: 20 }, { x: 40, y: 20 }, { x: 40, y: 40 }, { x: 20, y: 40 },
+  ].map((point) => {
+    const id = crypto.randomUUID();
+    project.nodes[id] = point;
+    return id;
+  });
+  lake.holes = [hole];
+
+  const result = exportOsmXml(project, {
+    topLeft: { lon: 10, lat: 10 },
+    bottomRight: { lon: 10.01, lat: 9.99 },
+  });
+  const ways = [...result.xml.matchAll(/<way id="(-?\d+)"[^>]*>([\s\S]*?)<\/way>/g)];
+  const inner = ways.find((match) => !match[2].includes('<tag'));
+  assert.ok(inner, 'inner way is derived without tags');
+  const refs = [...inner[2].matchAll(/<nd ref="(-?\d+)"\/>/g)].map((match) => match[1]);
+  assert.equal(refs.length, hole.length + 1);
+  assert.equal(refs[0], refs.at(-1));
+});
+
 test('a polygon with holes exports as a multipolygon relation and reimports its inner ring', () => {
   const project = createProject();
   const building = addFeature(project, 'building', [

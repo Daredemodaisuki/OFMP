@@ -1,3 +1,4 @@
+import { closedRingNodes } from '../geometry/stitch.js';
 import { isLegacyAdminRelation, memberId, normalizeMember } from '../model/relation-model.js';
 
 const isWay = (feature) => feature?.geometry === 'line' || feature?.geometry === 'polygon';
@@ -8,7 +9,10 @@ function wayEntry(project, member, index) {
   if (member?.type !== 'way') return null;
   const feature = wayOf(project, memberId(member));
   if (!feature || !Array.isArray(feature.nodes) || feature.nodes.length < 2) return null;
-  return { index, member, nodes: feature.nodes };
+  // Drawn areas keep their closing edge implicit. Connectivity must see the
+  // same ring the renderer stitches, otherwise a valid outer way reports as an
+  // open chain ("way 未能闭合成环") right after it became a relation member.
+  return { index, member, nodes: closedRingNodes(feature) };
 }
 
 /**

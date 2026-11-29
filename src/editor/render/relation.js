@@ -1,5 +1,6 @@
 import { osmRef } from '../entities/ref.js';
 import { pointInPolygon } from '../geometry/line-math.js';
+import { stitchChains } from '../geometry/stitch.js';
 import { layerOpacity } from '../model/layer-opacity.js';
 import {
   RELATION_DEFAULT_STYLES,
@@ -11,6 +12,17 @@ import { memberId, relationMembers } from '../model/relation-model.js';
 import { esc } from './render.js';
 
 const RELATION_GROUP = '关系';
+// Multipolygon members paint through the relation, not as their own features.
+// Without this the outer ring fills (hiding the hole) and shared rings draw twice.
+export function multipolygonMemberWayIds(project) {
+  const ids = new Set();
+  for (const relation of project?.relations || []) {
+    if (relationTypeOf(relation) !== 'multipolygon') continue;
+    for (const member of relation.members || [])
+      if (member.type === 'way') ids.add(memberId(member));
+  }
+  return ids;
+}
 // Administrative boundaries are aggregated by a relation, but every member is
 // already a rendered node/way feature. Giving the relation its own paint made
 // each shared boundary draw once per adjacent area on top of the member's own
@@ -39,42 +51,8 @@ const wayNodeIds = (project, member) => {
 const toPoints = (project, ids) =>
   (ids || []).map((id) => nodeOf(project, id)).filter(Boolean);
 
-/**
- * Stitch way node chains into closed rings. Branches are reported rather than
- * silently guessed: OSM rings can be malformed and must stay inspectable.
- */
-export function stitchChains(chains) {
-  const rings = [];
-  const open = [];
-  const branched = [];
-  const used = new Set();
-
-  for (let index = 0; index < chains.length; index++) {
-    if (used.has(index)) continue;
-    used.add(index);
-    const ring = [...chains[index]];
-    while (ring.length > 1 && ring[0] !== ring[ring.length - 1]) {
-      const end = ring[ring.length - 1];
-      const next = [];
-      for (let other = 0; other < chains.length; other++) {
-        if (used.has(other)) continue;
-        const chain = chains[other];
-        if (chain.length < 2) continue;
-        if (chain[0] === end) next.push({ index: other, part: chain.slice(1) });
-        else if (chain[chain.length - 1] === end)
-          next.push({ index: other, part: chain.slice(0, -1).reverse() });
-      }
-      if (!next.length) break;
-      if (next.length > 1) branched.push(end);
-      const pick = next[0];
-      used.add(pick.index);
-      ring.push(...pick.part);
-    }
-    if (ring.length > 2 && ring[0] === ring[ring.length - 1]) rings.push(ring);
-    else if (ring.length > 1) open.push(ring);
-  }
-  return { rings, open, branched };
-}
+export { stitchChains } from '../geometry/stitch.js';
+import { closedRingNodes } from '../geometry/stitch.js';
 
 const ringArea = (points) => {
   let area = 0;
@@ -88,8 +66,9 @@ const roleChains = (project, members, role) => {
   for (const member of members) {
     const wanted = role === 'outer' ? member.role === 'outer' || !member.role : member.role === role;
     if (!wanted || member.type !== 'way') continue;
-    const ids = wayNodeIds(project, member);
-    if (ids && ids.length > 1) chains.push([...ids]);
+    const feature = featureOf(project, memberId(member));
+    const ids = feature ? closedRingNodes(feature) : null;
+    if (ids && ids.length > 1) chains.push(ids);
   }
   return chains;
 };

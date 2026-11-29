@@ -1,5 +1,6 @@
 import { isTextFeature } from './catalog.js';
 import { nativeAssemblyRecords } from '../entities/native.js';
+import { isAreaRing } from '../geometry/stitch.js';
 import { propertyDisposition } from './properties.js';
 import { relationMembers } from './relation-model.js';
 
@@ -265,6 +266,7 @@ export function toLayeredProject(project) {
         id: feature.id,
         oid: oidOf(feature),
         nodes: shared ? feature.nodes : [...(feature.nodes || [])],
+        closed: isAreaRing(feature),
         holes: shared ? feature.holes : clone(feature.holes || []),
         tags: osmTags,
         osm: osmMeta(feature.osm),

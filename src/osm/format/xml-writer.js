@@ -100,7 +100,7 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
     const inner = holes.map((ring, index) => {
       const ref = `${id}:hole:${index}`;
       const xmlId = assign('way', ref, null);
-      derivedWays.push({ id: ref, xmlId, nodes: ring, tags: {} });
+      derivedWays.push({ id: ref, xmlId, nodes: ring, tags: {}, closed: true });
       return { type: 'way', ref, role: 'inner' };
     });
     const relationId = `${id}:multipolygon`;
@@ -133,10 +133,12 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
   const wayMarkup = [
     ...Object.entries(entities.ways || {}).map(([id, way]) => ({
       id, xmlId: ids.way.get(id), nodes: way.nodes || [], tags: way.tags || {}, osm: way.osm,
+      closed: way.closed,
     })),
     ...derivedWays.map((way) => ({
       id: way.id, xmlId: way.xmlId, nodes: way.nodes,
-      tags: way.tags, referenced: way.nodes.map((nodeId) => ids.node.get(nodeId)).filter(Number.isFinite),
+      tags: way.tags, closed: way.closed,
+      referenced: way.nodes.map((nodeId) => ids.node.get(nodeId)).filter(Number.isFinite),
     })),
   ]
     .sort((a, b) => a.xmlId - b.xmlId)
@@ -144,6 +146,10 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
       const refs = (way.referenced || way.nodes.map((nodeId) => ids.node.get(nodeId)))
         .filter((value) => Number.isFinite(value));
       if (!refs.length) return '';
+      // Area ways must be explicitly closed in OSM. Drawn areas and holes store
+      // the closing edge implicitly, so repeat the first node here instead of in
+      // every feature producer.
+      if (way.closed && refs.length > 2 && refs[0] !== refs[refs.length - 1]) refs.push(refs[0]);
       const tags = tagMarkup(way.tags);
       const nd = refs.map((ref) => `    <nd ref="${ref}"/>\n`).join('');
       return tags
