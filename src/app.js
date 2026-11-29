@@ -1145,6 +1145,16 @@ let paintedLayoutScale = null;
 let cameraScreenRect = null;
 let cameraEpoch = 0, cameraRenderer = null, cameraRequested = null, cameraWorkerFailed = false;
 const sameView = (a, b) => a && b && ['x', 'y', 'w', 'h'].every(key => a[key] === b[key]);
+// A camera worker holds a second copy of the project and its spatial
+// indexes. On large mobile projects, render against the existing indexes
+// instead and coalesce gestures before repainting the exact scene.
+let mobileMapSize;
+function compactMobileScene() {
+  if (!mobile || isPlanet(project)) return false;
+  if (mobileMapSize?.project !== project)
+    mobileMapSize = { project, dense: Object.keys(project.nodes).length >= 60000 };
+  return mobileMapSize.dense || project.features.length >= 4000;
+}
 function clearCameraTransform() {
   if (map.style.transform) map.style.removeProperty('transform');
   $('cameraInput').setAttribute('visibility', 'hidden');
@@ -1177,8 +1187,9 @@ function transformPaintedView() {
   input.setAttribute('height', view.h);
   input.removeAttribute('visibility');
 }
-const sceneBuffer = () => isPlanet(project) ? 0 : osmZoom(zoomLevels.layoutScale) < 20 ? 0.35 : 0.18;
-const deferCameraDetail = () => !mobile && !planetUI?.isEditing();
+const sceneBuffer = () => isPlanet(project) ? 0 : compactMobileScene() ? 0.14 :
+  osmZoom(zoomLevels.layoutScale) < 20 ? 0.35 : 0.18;
+const deferCameraDetail = () => (!mobile || compactMobileScene()) && !planetUI?.isEditing();
 const paintedCameraCoversView = () => sceneCoverage(retainedSceneWindow, view) >= view.w * view.h * .999999;
 function editorPaintOptions() {
   const mode = railwayUI?.isActive() ? railwayUI.mode() : null;
@@ -1226,9 +1237,7 @@ async function publishCameraScene(job, parts, timings) {
     transformPaintedView();
     retainedSceneWindow = box;
     lastSceneKey = job.sceneKey;
-    $('scene').querySelector('[data-grid]')?.remove();
-    if ($('grid').checked && !usesGraticule(project))
-      $('scene').insertAdjacentHTML('beforeend', gridMarkup(project.extent, box, job.packet.options.scale));
+    renderSceneGrid(job.packet.options.scale);
     if (sample) sample.svgPublishMs = measureCameraStage('svg-publish', publishStart);
     if (cameraIdleTimer === null && drag?.type !== 'pan') finishCameraPreview();
   } finally {
@@ -1255,8 +1264,18 @@ function requestCameraScene() {
     ? retained : sceneWindow(frame, cameraRequested?.window, sceneBuffer());
   const sceneKey = sceneKeyFor(box, frame);
   if (sceneKey === lastSceneKey || sceneKey === cameraRequested?.sceneKey) return;
-  if (!globalThis.Worker || cameraWorkerFailed) {
-    if (drag?.type !== 'pan') setTimeout(() => { if (cameraFramePending) render(); }, 0);
+  if (compactMobileScene() || !globalThis.Worker || cameraWorkerFailed) {
+    const compact = compactMobileScene();
+    if (compact && cameraRenderer) {
+      cameraRenderer.close();
+      cameraRenderer = cameraRequested = null;
+    }
+    // Keep compositing the painted scene while it covers the viewport.
+    // Long pans must still repaint when they reach unpainted space.
+    if (compact ? !moving || !paintedCameraCoversView() : drag?.type !== 'pan') {
+      render();
+      if (window.__ofmpCameraTrace) window.__ofmpCameraTrace.readyAt = performance.now();
+    }
     return;
   }
   const owner = project, rev = revision, epoch = cameraEpoch;
@@ -1289,7 +1308,7 @@ function cameraWorker() {
 }
 function primeCameraSource(owner, rev) {
   const valid = () => project === owner && revision === rev;
-  if (globalThis.Worker && !cameraWorkerFailed && !isPlanet(owner) && valid())
+  if (valid() && globalThis.Worker && !cameraWorkerFailed && !isPlanet(owner) && !compactMobileScene())
     cameraWorker().prime(owner, rev, valid);
 }
 function cameraSceneCurrent() {
@@ -1354,7 +1373,7 @@ function previewCamera() {
           }
         }
       }
-      const zooming = deferCameraDetail() && paintedView?.w !== view.w;
+      const zooming = deferCameraDetail() && retainedSceneWindow?.screenW !== view.w;
       let delay = 0;
       // Coalesce wheel bursts, with a deadline for zooming out past the
       // preview. Pans continue requesting a fresh window near the edge.
@@ -1912,6 +1931,10 @@ function renderFrame() {
       geometryRevision,
       terminalRevision:terminalGeometryRevision,
       appendingPoints: appendPointOnNextRender,
+      returnMarkup: false,
+      // Limit the SVG's decimal coordinate strings to subpixel precision.
+      // This is paint-only, so edits, snapping and exports use model values.
+      pathPrecision: compactMobileScene() ? 10 ** Math.ceil(Math.log10(renderScale * 1024)) : 0,
       sceneParts: parts => {
         const underlay = $('sceneUnderlay');
         const bottom = parts.bottom;
@@ -1952,12 +1975,7 @@ function renderFrame() {
   }
   if (labelEditor) $('scene').dataset.editingLabel = labelEditor.id;
   else delete $('scene').dataset.editingLabel;
-  $('scene').querySelector('[data-grid]')?.remove();
-  if ($('grid').checked && !usesGraticule(project))
-    $('scene').insertAdjacentHTML(
-      'beforeend',
-      gridMarkup(project.extent, retainedSceneWindow, renderScale),
-    );
+  renderSceneGrid(renderScale);
   renderEditorOverlays(renderScale);
   $('caption').textContent = project.name;
   if (!isPlanet(project)) updateEditorPosition();
@@ -1975,6 +1993,23 @@ function renderFrame() {
   updateOperationHint();
   positionStructureLevelPrompt();
   planetUI?.refresh();
+}
+let renderedGrid;
+function renderSceneGrid(scale) {
+  const scene = $('scene');
+  const extent = project.extent;
+  const box = retainedSceneWindow;
+  if (!$('grid').checked || usesGraticule(project)) {
+    if (renderedGrid?.node?.parentNode === scene) renderedGrid.node.remove();
+    renderedGrid = null;
+    return;
+  }
+  if (renderedGrid?.node?.parentNode === scene && renderedGrid.width === extent.width &&
+      renderedGrid.height === extent.height && renderedGrid.box === box && renderedGrid.scale === scale) return;
+  if (renderedGrid?.node?.parentNode === scene) renderedGrid.node.remove();
+  scene.insertAdjacentHTML('beforeend', gridMarkup(extent, box, scale));
+  renderedGrid = { node: scene.lastElementChild?.hasAttribute('data-grid') ? scene.lastElementChild : null,
+    width: extent.width, height: extent.height, box, scale };
 }
 function updateEditorPosition() {
   const point = cursorWorld || { x: view.x + view.w / 2, y: view.y + view.h / 2 };
@@ -7469,6 +7504,15 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   future = [];
   historyCodec.reset();
   clearRecentHistory();
+  // Release the previous document's spatial indexes and worker before
+  // preparing a potentially much larger first frame.
+  if (mobile) {
+    cameraRenderer?.close();
+    cameraRenderer = cameraRequested = null;
+    mobileMapSize = null;
+    tileCache.invalidate();
+    retainedSceneWindow = null;
+  }
   invalidateScene();
   // Wait until the newly opened project's history owns the editor state.
   // Without this, the welcome project's asynchronous hydration could race the
@@ -7493,9 +7537,9 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   if(!isPlanet(p))fillUI?.preload();
   syncSnapSettings();
   const notices = [];
-  // Establish the initial undo baseline while the project is loading, so the
-  // first real edit does not encode the complete node table on pointerup.
-  snapshot();
+  // On large mobile maps the first frame must fit beside the decoded
+  // document. Capture the undo baseline on the first mutation instead.
+  if (!compactMobileScene()) snapshot();
   const nameError = !deferWelcome && await showLoadedEditor();
   setTimeout(() => primeCameraSource(p, revision), 0);
   if (nameError) notices.push(nameError.message);
