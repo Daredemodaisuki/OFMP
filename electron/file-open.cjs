@@ -21,7 +21,7 @@ function createOpenQueue(getWindow, canShow = () => true) {
     enqueue(files) {
       for (const file of files) if (!pending.includes(file)) pending.push(file);
       const win = getWindow();
-      if (!win) return;
+      if (!win || win.isDestroyed?.()) return;
       if (canShow()) {
         if (win.isMinimized()) win.restore();
         win.show();

@@ -1,3 +1,4 @@
+import '../../../webview-compat.js';
 import { platformEdit } from '../../model/platforms.js';
 
 let context;

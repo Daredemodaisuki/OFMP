@@ -1,3 +1,4 @@
+import '../../webview-compat.js';
 import { gzipSync, strToU8 } from '../../../assets/vendor/fflate/fflate.js';
 import { assetDigest } from './history-asset-store.js';
 

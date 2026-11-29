@@ -21,7 +21,7 @@ export function mobilePropertyGroups(container) {
   const object = container.querySelector('.property-tab-pane[data-tab="properties"]');
   const road = container.querySelector('.property-tab-pane[data-tab="road"]');
   const fields = (node, exclude) => [...(node?.children || [])].flatMap(child => {
-    if (child.matches('#resetStyle,#saveObjectLayer,[data-mobile-hide]') || exclude && child.matches(exclude)) return [];
+    if (child.matches('#resetStyle,#saveObjectLayer,[data-mobile-hide]') || exclude?.(child)) return [];
     if (child.matches('label, button, .slider-field')) return [child];
     if (child.matches('p, summary, hr, .section-heading, output, .admin-relation-count, .admin-relation-warning')) return [];
     return fields(child, exclude);
@@ -30,10 +30,12 @@ export function mobilePropertyGroups(container) {
   const objectAttributes = [...(object?.querySelectorAll(':scope > .inspector-card > .semantic-properties') || [])];
   const roadCards = [...(road?.querySelectorAll(':scope > .inspector-card') || [])];
   const width = road?.querySelector('.road-property-controls > .property-section:first-child');
+  const isAdminAction = child => child.matches('[data-draw-admin], [data-admin-relations]');
   return [
     fields(width),
-    fields(identity, 'label:has(#featureName), .semantic-properties, [data-draw-admin], [data-admin-relations]'),
-    [...roadCards.flatMap(card => fields(card)), ...objectAttributes.flatMap(card => fields(card, '[data-draw-admin], [data-admin-relations]'))],
+    fields(identity, child => isAdminAction(child) || child.matches('.semantic-properties') ||
+      (child.matches('label') && child.querySelector('#featureName'))),
+    [...roadCards.flatMap(card => fields(card)), ...objectAttributes.flatMap(card => fields(card, isAdminAction))],
     fields(object?.querySelector('.object-line-controls')),
   ];
 }

@@ -25,6 +25,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebMessage;
 import android.webkit.WebMessagePort;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -55,6 +56,8 @@ public final class EditorActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private FrameLayout startup;
+    private LinearLayout startupStatus;
+    private boolean startupFailureVisible;
     private WebView web;
     private WebMessagePort channel;
     private boolean recoveringRenderer;
@@ -123,17 +126,25 @@ public final class EditorActivity extends Activity {
                         catch (Exception ignored) { }
                     }
                 });
-                view.postWebMessage(new WebMessage("ofmp-android-port", new WebMessagePort[]{ports[1]}), Uri.parse(ORIGIN));
+                try {
+                    view.postWebMessage(new WebMessage("ofmp-android-port", new WebMessagePort[]{ports[1]}), Uri.parse(ORIGIN));
+                } catch (RuntimeException error) {
+                    showStartupFailure(view, error.toString());
+                }
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) showStartupFailure(view, error.getDescription().toString());
             }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                root.removeView(view);
-                view.destroy();
-                if (channel != null) channel.close();
-                channel = null;
+                if (view != web) return true;
                 if (!recoveringRenderer) {
                     recoveringRenderer = true;
-                    createEditor();
-                } else finish();
+                    restartEditor();
+                } else {
+                    if (startup == null) showStartup();
+                    showStartupFailure(view, "WebView renderer exited");
+                    disposeEditor();
+                }
                 return true;
             }
         });
@@ -149,6 +160,43 @@ public final class EditorActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         showStartup();
         web.loadUrl(editorUrl);
+        WebView loading = web;
+        root.postDelayed(() -> showStartupFailure(loading, "Startup timed out"), 25000);
+    }
+
+    private void disposeEditor() {
+        if (channel != null) channel.close();
+        channel = null;
+        if (web != null) {
+            root.removeView(web);
+            web.destroy();
+            web = null;
+        }
+    }
+
+    private void restartEditor() {
+        disposeEditor();
+        createEditor();
+    }
+
+    private void showStartupFailure(WebView view, String reason) {
+        if (view != web || startup == null || startupFailureVisible || isDestroyed()) return;
+        startupFailureVisible = true;
+        android.util.Log.e("OFMP", "Editor startup failed: " + reason);
+        startupStatus.removeAllViews();
+        TextView message = new TextView(this);
+        android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+        message.setText(getString(R.string.startup_failed) + (provider == null ? "" : "\nWebView " + provider.versionName));
+        message.setGravity(Gravity.CENTER);
+        message.setTextColor(0xffe9f8ee);
+        startupStatus.addView(message);
+        android.widget.Button retry = new android.widget.Button(this);
+        retry.setText(R.string.startup_retry);
+        retry.setOnClickListener(button -> {
+            recoveringRenderer = false;
+            restartEditor();
+        });
+        startupStatus.addView(retry);
     }
 
     private int dp(int value) {
@@ -156,6 +204,7 @@ public final class EditorActivity extends Activity {
     }
 
     private void showStartup() {
+        startupFailureVisible = false;
         if (startup != null) root.removeView(startup);
         startup = new FrameLayout(this);
         startup.setBackgroundColor(STARTUP_BACKGROUND);
@@ -194,6 +243,7 @@ public final class EditorActivity extends Activity {
         startup.addView(brand, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         LinearLayout status = new LinearLayout(this);
+        startupStatus = status;
         status.setOrientation(LinearLayout.VERTICAL);
         status.setGravity(Gravity.CENTER);
         TextView message = new TextView(this);
@@ -215,8 +265,13 @@ public final class EditorActivity extends Activity {
     private void handle(Request request) throws Exception {
         switch (request.method) {
             case "startupReady":
+                if (request.port != channel) break;
                 if (startup != null) root.removeView(startup);
                 startup = null;
+                request.reply(true, null);
+                break;
+            case "startupFailed":
+                if (request.port == channel) showStartupFailure(web, request.args.optString("reason"));
                 request.reply(true, null);
                 break;
             case "open":
