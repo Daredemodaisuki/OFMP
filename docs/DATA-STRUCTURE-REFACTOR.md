@@ -868,6 +868,7 @@ project-api.js
 | `undefined` 键与 JSON | `structuredClone` 保留 `undefined`，JSON 丢弃 | 写 `render.layers.display` 前递归 `pruneUndefined()` |
 | 节点记录冗余字段 | 写入器补 `id/oid:null/tags:{}/osm:null`，与运行时形状不同 | 不再写冗余 `id`，空的 `oid/osm/tags` 不写 |
 | 测试对原型/引用敏感 | 句柄与扁平记录、集合原型、restore 引用不同 | 历史/行政区/平台测试改为 JSON 归一化后比较；平台快照先过 `validateProject` |
+| 撤销“线上插入的节点”后报 `undefined.x`，底图不刷新/无法选中 | 保存后撤销走冷 ref 历史，`applyTransition` 替换 live handle；旧 NodeWindow 仍登记在已删除节点上，`updateNodeWindows` 用旧句柄重建索引，在 `revision++` 前抛错 | 以 `state.owners` 为准：仍登记在已删节点上的窗口判定过期，注销并丢弃；`bounds` 跳过缺失节点。残留边界：`unregister` 遍历实时节点数组而非注册快照，句柄数组整体替换时 owners 可能残留旧登记，由下次更新幂等清理；完整修法是为每个窗口保存 `registeredIds` 快照 |
 
 ## 10. 迁移与版本策略
 
