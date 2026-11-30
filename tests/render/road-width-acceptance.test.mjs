@@ -15,7 +15,8 @@ import { joinedRoadEnds } from "../../src/editor/render/junction-terminals.js";
 import { applyStyleBundle, builtInStylePreset } from '../../src/editor/model/style-io.js';
 
 const scale=z=>2**z/156543.033928;
-const official=fs.readFileSync('test-fixtures/osm-carto-source/roads.mss','utf8');
+const roadsSource = 'test-fixtures/osm-carto-source/roads.mss';
+const official = fs.existsSync(roadsSource) ? fs.readFileSync(roadsSource, 'utf8') : null;
 test('switching built-in presets changes only project appearance, keeping road data and drawing defaults', () => {
   const project = createProject();
   const road = addFeature(project, 'primary', [{ x: 0, y: 0 }, { x: 10, y: 0 }], { style: { widthM: 4 } });
@@ -33,8 +34,11 @@ test('switching built-in presets changes only project appearance, keeping road d
     if (preset !== 'osm') assert.notEqual(project.extensions.styleTheme.background, background);
   }
 });
-test('saved equal-width roads ignore hidden per-object screen floors under uniform layer paint',()=>{
-  const p=JSON.parse(fs.readFileSync('test-fixtures/road-width-saved-overrides.ofmp.json','utf8'));
+const savedOverrides = 'test-fixtures/road-width-saved-overrides.ofmp.json';
+test('saved equal-width roads ignore hidden per-object screen floors under uniform layer paint', {
+  skip: !fs.existsSync(savedOverrides) && 'Saved road-width fixture is unavailable',
+}, () => {
+  const p=JSON.parse(fs.readFileSync(savedOverrides,'utf8'));
   const scene=deriveSmartProject(p);
   const parents=p.features.filter(f=>f.extensions?.smartRoad?.enabled);
   assert.equal(parents.length,2);
@@ -48,7 +52,7 @@ test('saved equal-width roads ignore hidden per-object screen floors under unifo
   }
 });
 for(const [id,zooms] of [['motorway',[6,7,8,9,10,11,12]],['trunk',[6,7,8,9,10,11,12]],['primary',[8,9,10,11,12]],['tertiary',[10,11,12]]]) {
-  for(const z of zooms) test(`${id} z${z} overview floor comes from OSM Carto source`,()=>{
+  for(const z of zooms) test(`${id} z${z} overview floor comes from OSM Carto source`, { skip: official === null && 'OSM roads.mss fixture is unavailable' }, () => {
     // z12 is the full cased-road width, not a persistent overview minimum.
     const sourceZoom=Math.min(z,11);
     const expected=Number(official.match(new RegExp('@'+id+'-width-z'+sourceZoom+':\\s*([\\d.]+)'))?.[1]);

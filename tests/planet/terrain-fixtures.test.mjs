@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { fromFile } from 'geotiff';
@@ -65,7 +66,7 @@ const assertSameContours = (paths, expected, expectedKeys = segmentKeys(expected
 };
 
 for (const [name, interval] of [['queenstown', 10], ['rainier', 25]]) {
-  test(`${name} GeoTIFF overlap and edge-only imports agree with one contiguous DEM`, async () => {
+  test(`${name} GeoTIFF overlap and edge-only imports agree with one contiguous DEM`, { skip: (!existsSync(new URL('../../test-fixtures/'+name+'-a.tif', import.meta.url)) || !existsSync(new URL('../../test-fixtures/'+name+'-b.tif', import.meta.url))) && 'DEM tile fixtures are unavailable' }, async () => {
     const a = fixture(name, 'a'), b = fixture(name, 'b');
     const [left, fullRight] = await Promise.all([decode(a), decode(b)]);
     const right = cropRightHalf(fullRight);
@@ -98,7 +99,7 @@ for (const [name, interval] of [['queenstown', 10], ['rainier', 25]]) {
   });
 }
 
-test('planet terrain writeback replaces old mosaic contours beyond the local editing window', async () => {
+test('planet terrain writeback replaces old mosaic contours beyond the local editing window', { skip: !['queenstown-a.tif','queenstown-b.tif'].every(file => existsSync(new URL('../../test-fixtures/'+file, import.meta.url))) && 'Queenstown DEM tile fixtures are unavailable' }, async () => {
   const a = fixture('queenstown', 'a'), b = fixture('queenstown', 'b');
   const records = new Map([[a, await decode(a)], [b, await decode(b)]]);
   const project = createPlanet();

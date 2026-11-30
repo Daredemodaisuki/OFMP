@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
@@ -7,7 +8,7 @@ import { createProject, addFeature } from '../../src/editor/model/model.js';
 import { platformRails, previewPlatformPlan } from '../../src/editor/model/platforms.js';
 import { measuredPath, pathHit, pathPose } from '../../src/editor/geometry/alignment/turnout.js';
 
-test('saved latest island platform keeps both-track clearance after the movable rail is rebuilt', async () => {
+test('saved latest island platform keeps both-track clearance after the movable rail is rebuilt', { skip: !existsSync(new URL('../../test-fixtures/platform-gap-latest.json', import.meta.url)) && 'Platform regression fixture is unavailable' }, async () => {
   const fixture = JSON.parse(await readFile(new URL('../../test-fixtures/platform-gap-latest.json', import.meta.url)));
   const project = createProject();
   const ids = fixture.rails.map((rail) => addFeature(project, 'rail', rail.points, {

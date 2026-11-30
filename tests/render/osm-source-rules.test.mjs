@@ -65,7 +65,7 @@ test('editor categories use the official tags for preserved rail, ferry and rive
   assert.deepEqual(category('ferry').osm,{route:'ferry'});
   assert.deepEqual(category('river').osm,{waterway:'river'});
 });
-test('Carto point symbols keep their authored low/high zoom marker widths',()=> {
+test('Carto point symbols keep their authored low/high zoom marker widths', { skip: !fs.existsSync('test-fixtures/osm-carto-source/point-audit.json') && 'OSM point audit fixture is unavailable' }, ()=> {
   assert.equal(at('tree',16).iconSizePx,2.5);
   assert.equal(at('tree',17).iconSizePx,5);
   assert.equal(at('tree',18).iconSizePx,10);
