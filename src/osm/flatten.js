@@ -20,7 +20,6 @@ function referencedNodes(entities) {
   const ids = new Set();
   for (const way of Object.values(entities.osm.ways || {})) {
     for (const id of way.nodes || []) ids.add(id);
-    for (const ring of way.holes || []) for (const id of ring) ids.add(id);
   }
   return ids;
 }

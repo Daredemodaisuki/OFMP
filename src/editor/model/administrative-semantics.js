@@ -1,6 +1,5 @@
 import { BASE_CATEGORIES, LABEL_TYPES, isTextFeature } from './catalog.js';
 import { projectCategory } from './project-catalog.js';
-import { ensureAdministrativeTextStyle } from './administrative-style.js';
 import { ADMIN_RELATION, relationTypeOf } from './relation-catalog.js';
 import { memberId } from './relation-model.js';
 
@@ -47,6 +46,30 @@ export const administrativePlaceId = (relation) => {
   if (typeof owned === 'string' && owned) return owned;
   return typeof relation?.a === 'string' ? relation.a : null;
 };
+
+/** All node members highlighted with an administrative relation. */
+export function administrativePlaceMembers(p, relation) {
+  const features = p?.features || [];
+  const byId = new Map(features.map((feature) => [feature.id, feature]));
+  const byNode = new Map();
+  for (const feature of features)
+    if (feature.geometry === 'point' && feature.nodes?.[0] && !byNode.has(feature.nodes[0]))
+      byNode.set(feature.nodes[0], feature);
+  const result = [], seen = new Set();
+  const add = (nodeId, feature = null, role = '') => {
+    if (!nodeId || seen.has(nodeId) || !p?.nodes?.[nodeId]) return;
+    seen.add(nodeId);
+    result.push({ nodeId, feature: feature || byNode.get(nodeId) || null, role });
+  };
+  const owner = byId.get(administrativePlaceId(relation));
+  if (owner?.nodes?.[0]) add(owner.nodes[0], owner, 'label');
+  for (const member of relation?.members || []) {
+    if (member?.type !== 'node') continue;
+    const nodeId = memberId(member);
+    add(nodeId, byNode.get(nodeId), member.role || '');
+  }
+  return result;
+}
 
 export const isAdministrativeRelation = (relation) => {
   if (!relation) return false;
@@ -180,7 +203,6 @@ const boundaryMembers = (ids, role = 'outer') =>
  */
 export function setAdminRelation(p, place, boundary, enabled = true) {
   if (!isAdministrativePlace(place, p) || !isBoundaryGeometry(boundary)) throw Error('请选择地名和行政边界');
-  if (enabled) ensureAdministrativeTextStyle(p, boundary.category);
   const current = administrativeRelationsForPlace(p, place.id);
   const legacy = current.filter(isLegacyAdministrativeRelation);
   const owned = current.filter((relation) => !isLegacyAdministrativeRelation(relation));

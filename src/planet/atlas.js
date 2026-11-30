@@ -1,6 +1,7 @@
 import { createProject, uid } from "../editor/model/model.js";
 import {administrativeBoundaryIds,administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
 import {memberId} from '../editor/model/relation-model.js';
+import { relationTypeOf } from '../editor/model/relation-catalog.js';
 import {mergeProjectLayers} from '../editor/model/project-layers.js';
 import {withProjectCatalog} from '../editor/model/project-catalog.js';
 import {copyEngineering} from '../editor/model/engineering-storage.js';
@@ -273,6 +274,7 @@ export function archivePlanetEdits(
     }
     if (west===Infinity) continue;
     const record = structuredClone(feature);
+    if (!record.holes?.length) delete record.holes;
     record.geoBounds = {west:west/QUANTUM,east:east/QUANTUM,south:south/QUANTUM,north:north/QUANTUM};
     atlas.features[record.id] = record;
     for (const id of nodeIds)
@@ -734,6 +736,13 @@ export function planetWindow(
   // when the place itself is outside the visible window. Only administrative
   // cohorts are added; ordinary data retains the spatial query above.
   const initial=new Set(ids);
+  const multipolygonContext=new Set();
+  for(const relation of project.relations||[]){
+    if(relationTypeOf(relation)!=='multipolygon')continue;
+    const members=(relation.members||[]).filter(member=>member.type==='way').map(memberId);
+    if(!members.some(id=>initial.has(id)))continue;
+    for(const id of members){multipolygonContext.add(id);ids.add(id);}
+  }
   const administrativePlaces=new Set();
   for(const r of project.relations||[]){
     if(!isAdministrativeRelation(r))continue;
@@ -756,7 +765,7 @@ export function planetWindow(
     const record = atlas.features[id];
     if (
       !record ||
-      (!administrativeContext.has(id) && !supportingParents.has(id) && !polarOverview &&
+      (!administrativeContext.has(id) && !multipolygonContext.has(id) && !supportingParents.has(id) && !polarOverview &&
         ((record.geometry !== "point" && !largeEnough(record.geoBounds)) ||
           !overlaps(record.geoBounds)))
     )
@@ -1006,6 +1015,9 @@ export function planetVectorData(project, box, { projection, layoutScale, labels
     };
     const candidates = new Set();
     const parents = new Set();
+    const multipolygonMembers = new Set((project.relations || [])
+      .filter(relation => relationTypeOf(relation) === 'multipolygon')
+      .flatMap(relation => (relation.members || []).filter(member => member.type === 'way').map(memberId)));
     for (const id of ids) {
       const record = atlas.features[id];
       if (!record || record.extensions?.svgSource || hiddenCategory(record.category) || !intersects(record.geoBounds)) continue;
@@ -1013,7 +1025,7 @@ export function planetVectorData(project, box, { projection, layoutScale, labels
       const smart = ext?.smartRoad?.enabled || ext?.smartRoadSections?.length || ext?.smartPart;
       const label = labels && (record.name || record.properties?.ref ||
         record.category.startsWith('boundary_'));
-      if (!smart && !label && !visibleGeometry(record)) continue;
+      if (!smart && !label && !multipolygonMembers.has(id) && !visibleGeometry(record)) continue;
       candidates.add(id);
       for (const part of [ext?.smartPart, ...(ext?.additionalSmartParts || [])])
         if (part?.parent) parents.add(part.parent);
@@ -1021,6 +1033,10 @@ export function planetVectorData(project, box, { projection, layoutScale, labels
         if (end.targetId) parents.add(end.targetId);
     }
     const related = relationsInWindow(project, candidates);
+    for (const relation of related)
+      if (relationTypeOf(relation) === 'multipolygon')
+        for (const member of relation.members || [])
+          if (member.type === 'way' && atlas.features[memberId(member)]) candidates.add(memberId(member));
     for (const { a, b } of related) {
       if (a !== undefined) parents.add(a);
       if (b !== undefined) parents.add(b);
@@ -1271,11 +1287,12 @@ function replaceProjectArea(project, edited, box, preparedOld = null) {
     // Relations wholly available in the local editor are authoritative there.
     // A relation to an external feature survives with its edited endpoint
     // remapped, rather than being silently lost on a small-area writeback.
-    const internal=project.relations.filter(r=>isAdministrativeRelation(r) && !originalRelations.includes(r));
+    const internal=project.relations.filter(r=>!originalRelations.includes(r));
+    const internalById=new Map(internal.map(relation=>[relation.id,relation]));
     const available=new Set([...project.features.map(f=>f.id),...Object.keys(atlas.features)]);
     const availableNodes=new Set([...Object.keys(project.nodes),...Object.keys(atlas.nodes)]);
     project.relations=[...originalRelations.flatMap(r=>{
-      if(!isAdministrativeRelation(r))return [r];
+      if(!isAdministrativeRelation(r))return internalById.has(r.id)?[]:[r];
       if(isLegacyAdministrativeRelation(r)){
         const a=affectedIds.has(r.a),b=affectedIds.has(r.b);
         if(a&&b)return [];
@@ -1292,7 +1309,7 @@ function replaceProjectArea(project, edited, box, preparedOld = null) {
         (member.type==='node'?availableNodes.has(memberId(member)):available.has(memberId(member))));
       if(!members.length)return [];
       return members.length===r.members.length?[r]:[{...r,members}];
-    }),...internal];
+    }),...internal.filter((relation,index,list)=>list.findIndex(item=>item.id===relation.id)===index)];
     const importedReferences = project.references,
       tempToCanonical = new Map(),
       restored = new Map(),

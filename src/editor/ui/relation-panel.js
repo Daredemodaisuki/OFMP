@@ -404,6 +404,7 @@ export function installRelationPanel(deps) {
           <section class="relation-editor" data-relation-editor></section>
         </div>`;
       dialog.querySelector('.dialog-close').onclick = () => dialog.close();
+      dialog.addEventListener('close', () => deps.onClose?.());
       dialog.addEventListener('click', onClick);
       dialog.addEventListener('change', onChange);
       dialog.addEventListener('input', (event) => {

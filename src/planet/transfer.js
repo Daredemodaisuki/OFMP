@@ -256,6 +256,8 @@ export function importMap(target, source, box, wrap = true, {
   const stableIds = preserveIds || adoptAppearance;
   const nodeIds = new Map(Object.keys(source.nodes).map((id) => [id, stableIds ? id : uid()]));
   const featureIds = new Map(source.features.map((f) => [f.id, stableIds ? f.id : uid()]));
+  const relationIds = new Map((source.relations || []).map((relation) =>
+    [relation.id, stableIds ? relation.id : uid()]));
   const refIds = new Map(source.references.map((r) => [r.id, adoptAppearance && !atlas.references[r.id] ? r.id : uid()]));
   const body = source.extensions?.planetOrigin?.planet || target.extensions.planet;
   const nativePlacement = adoptAppearance ? {
@@ -322,7 +324,7 @@ export function importMap(target, source, box, wrap = true, {
     f.category=categories.get(original.category)||original.category;
     if (placedTerrain && f.extensions?.terrainTile) f.extensions.terrainPlaced = true;
     f.nodes = original.nodes.map((id) => nodeIds.get(id));
-    if (original.holes) f.holes = original.holes.map((r) => r.map((id) => nodeIds.get(id)));
+    if (original.holes?.length) f.holes = original.holes.map((r) => r.map((id) => nodeIds.get(id)));
     else delete f.holes;
     if (!stableIds) f.style = structuredClone({ ...source.styles[original.category], ...f.style });
     if (f.spans && !stableIds) f.spans = f.spans.map((s) => ({ ...s, id: uid(), from: nodeIds.get(s.from), to: nodeIds.get(s.to) }));
@@ -409,7 +411,7 @@ export function importMap(target, source, box, wrap = true, {
   layers.locked = [...locked];
   importEngineering(source,target,box,featureIds,stableIds);
   transferPlatformLayout(source,target,featureIds,nodeIds,box);
-  for(const relation of source.relations.filter(r=>isAdministrativeRelation(r))){
+  for(const relation of source.relations || []){
     if(isLegacyAdministrativeRelation(relation)){
       if(featureIds.has(relation.a) && featureIds.has(relation.b))target.relations.push({
         ...structuredClone(relation),id:stableIds ? relation.id : uid(),a:featureIds.get(relation.a),b:featureIds.get(relation.b),
@@ -420,19 +422,21 @@ export function importMap(target, source, box, wrap = true, {
     let complete=true;
     for(const member of relation.members||[]){
       const next=member.type==='node'?nodeIds.get(memberId(member))
-        :member.type==='way'?featureIds.get(memberId(member)):null;
+        :member.type==='way'?featureIds.get(memberId(member))
+          :member.type==='relation'?relationIds.get(memberId(member)):null;
       if(!next){complete=false;break;}
       members.push({...member,ref:next});
     }
     if(!complete||!members.length)continue;
-    const placeId=administrativePlaceId(relation),mappedPlace=placeId?featureIds.get(placeId):null;
+    const placeId=isAdministrativeRelation(relation)?administrativePlaceId(relation):null,
+      mappedPlace=placeId?featureIds.get(placeId):null;
     target.relations.push({
-      ...structuredClone(relation),id:stableIds ? relation.id : uid(),members,
+      ...structuredClone(relation),id:relationIds.get(relation.id),members,
       ...(mappedPlace?{extensions:{...(structuredClone(relation.extensions)||{}),
         administrative:{...(relation.extensions?.administrative||{}),placeId:mappedPlace}}}:{}),
     });
   }
-  return {featureIds,nodeIds,refIds};
+  return {featureIds,nodeIds,refIds,relationIds};
 }
 export function polarSelectionPolygon(a, b, planet, samples = 48) {
   const start = Number(a.longitude), raw = Number(b.longitude) - start;

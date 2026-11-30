@@ -7,13 +7,13 @@ import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
 import { installRelationPanel } from './editor/ui/relation-panel.js';
 import { featureKind, relationTypeLabel, relationTypeColor } from './editor/model/entity-kind.js';
-import { hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup, relationMarkup } from './editor/render/relation.js';
+import { hitMultipolygonMemberWay, hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup, relationMarkup } from './editor/render/relation.js';
 import { selectionHighlightMarkup, registerSelectionHighlight } from './editor/render/selection-highlight.js';
 import { relationAreaCategory, relationTypeOf } from './editor/model/relation-catalog.js';
 import {
   administrativeBoundaryIds,
   administrativeBoundaryIdsForPlace,
-  administrativePlaceId,
+  administrativePlaceMembers,
   administrativeRelationsForPlace,
   isAdministrativeRelation,
 } from './editor/model/administrative-semantics.js';
@@ -1320,13 +1320,17 @@ const paintedCameraCoversView = () => sceneCoverage(retainedSceneWindow, view) >
 function editorPaintOptions() {
   const mode = railwayUI?.isActive() ? railwayUI.mode() : null;
   const railwayEditing = ['double', 'turnout', 'platform'].includes(mode);
-  return { railwayEditing, railwayLockMode: railwayEditing ? mode : null };
+  return {
+    railwayEditing,
+    railwayLockMode: railwayEditing ? mode : null,
+    administrativeBoundaryNames: administrativeUI?.isSetting?.() === true,
+  };
 }
 function sceneKeyFor(box, frame) {
   const labelDraftKey = labelEditor ? `${labelEditor.id}:${$('mapLabelEditor')?.value || ''}` : '';
   return [revision, box.x, box.y, box.w, box.h, frame.w, frame.h,
     showLabels, $('grid').checked, visibleContinuationReplacement()?.id || '', continuing?.atStart ? 1 : 0,
-    labelDraftKey, editorPaintOptions().railwayLockMode,
+    labelDraftKey, editorPaintOptions().railwayLockMode, editorPaintOptions().administrativeBoundaryNames ? 1 : 0,
     drag?.moved && drag.type !== 'pan' ? drag.renderToken : 0].join(':');
 }
 function measureCameraStage(name, start, end = performance.now()) {
@@ -1972,7 +1976,7 @@ function editorSelectionMarkup(renderScale, zoom) {
 }
 
 function administrativeSelectionMarkup(ctx) {
-  const boundaryIds = new Set(), placeIds = new Set();
+  const boundaryIds = new Set(), placeMembers = new Map();
   const selectedIds = new Set(ctx.selectedFeatures.map((feature) => feature.id));
   const byId = new Map((project.features || []).map((feature) => [feature.id, feature]));
   for (const feature of ctx.selectedFeatures) {
@@ -1982,8 +1986,8 @@ function administrativeSelectionMarkup(ctx) {
   for (const id of ctx.selectedRelations) {
     const relation = (project.relations || []).find((item) => item.id === id);
     if (!isAdministrativeRelation(relation)) continue;
-    const placeId = administrativePlaceId(relation);
-    if (placeId && !selectedIds.has(placeId)) placeIds.add(placeId);
+    for (const member of administrativePlaceMembers(project, relation))
+      if (!member.feature || !selectedIds.has(member.feature.id)) placeMembers.set(member.nodeId, member);
     for (const boundaryId of administrativeBoundaryIds(relation)) boundaryIds.add(boundaryId);
   }
   const scale = ctx.renderScale;
@@ -1998,16 +2002,15 @@ function administrativeSelectionMarkup(ctx) {
     markup += `<path d="${path}" fill="none" stroke="#8a5a8f" stroke-opacity=".22" stroke-width="${10 / scale}" stroke-linejoin="round" stroke-linecap="round"/>`;
     markup += `<path d="${path}" fill="none" stroke="#8a5a8f" stroke-width="${3 / scale}" stroke-linejoin="round" stroke-linecap="round"/>`;
   }
-  for (const id of placeIds) {
-    const place = byId.get(id);
-    const node = project.nodes[place?.nodes?.[0]];
+  for (const { nodeId, feature: place } of placeMembers.values()) {
+    const node = project.nodes[nodeId];
     if (!node) continue;
     if (isLabelFeature(place)) {
       const center = renderedLabelCenter(place) || node;
       const { boxWidth, boxHeight } = labelMetrics(place, scale, resolvedTextStyle(project, place, ctx.labelSelectionZoom));
-      markup += `<rect x="${center.x - boxWidth / 2 - 4 / scale}" y="${center.y - boxHeight / 2 - 4 / scale}" width="${boxWidth + 8 / scale}" height="${boxHeight + 8 / scale}" rx="${4 / scale}" fill="#8a5a8f" fill-opacity=".12" stroke="#8a5a8f" stroke-width="${2 / scale}"/>`;
+      markup += `<rect data-administrative-place-node="${esc(nodeId)}" x="${center.x - boxWidth / 2 - 4 / scale}" y="${center.y - boxHeight / 2 - 4 / scale}" width="${boxWidth + 8 / scale}" height="${boxHeight + 8 / scale}" rx="${4 / scale}" fill="#8a5a8f" fill-opacity=".12" stroke="#8a5a8f" stroke-width="${2 / scale}"/>`;
     } else {
-      markup += `<circle cx="${node.x}" cy="${node.y}" r="${12 / scale}" fill="none" stroke="#8a5a8f" stroke-width="${2.5 / scale}"/>`;
+      markup += `<circle data-administrative-place-node="${esc(nodeId)}" cx="${node.x}" cy="${node.y}" r="${12 / scale}" fill="none" stroke="#8a5a8f" stroke-width="${2.5 / scale}"/>`;
     }
   }
   return markup ? `<g data-selection-highlight="administrative" pointer-events="none">${markup}</g>` : '';
@@ -4930,6 +4933,16 @@ map.addEventListener('pointerdown', (e) => {
     }
   }
   if (tool === 'select' && !target) {
+    const memberTarget = hitMultipolygonMemberWay(project, q, {
+      tolerance: 8 / scale(),
+      zoom: zoomLevels.layoutScale,
+    });
+    if (memberTarget) {
+      target = featureById(memberTarget.featureId);
+      selectedRelations = [];
+    }
+  }
+  if (tool === 'select' && !target) {
     const relationTarget = hitRelation(project, q, {
       tolerance: 8 / scale(),
       revision: contentRevision,
@@ -7503,6 +7516,11 @@ window.addEventListener('keydown', (e) => {
     } else deleteSelected();
     return;
   }
+  if (key('cancel') && holeTarget) {
+    e.preventDefault();
+    setTool('select', true, { preserveSelection: true });
+    return;
+  }
   if ((key('finish') || key('cancel')) && draft.length) {
     e.preventDefault();
     finish();
@@ -9137,6 +9155,7 @@ window.__ofmpInputDebug = () => ({
   tool,
   drag: drag?.type || null,
   selected: [...selected],
+  selectedRelations: [...selectedRelations],
   selectedSpan: selectedSpan ? { ...selectedSpan } : null,
   continuing: continuing ? { ...continuing } : null,
   faces: project.features.filter(f=>f.geometry==='polygon').map(f=>({id:f.id,openPath:!!f.openPath,nodes:[...f.nodes],gaps:f.extensions?.boundaryGaps||[]})),
@@ -9245,6 +9264,7 @@ relationUI=installRelationPanel({
   zoomToRelations,
   edit,
   notify,
+  onClose:()=>selectRelationIds([]),
   refresh:()=>{render();panels();},
 });
 const sidebars = installSidebars();

@@ -3,6 +3,12 @@ import { nativeAssemblyRecords } from '../entities/native.js';
 import { isAreaRing } from '../geometry/stitch.js';
 import { propertyDisposition } from './properties.js';
 import { relationMembers } from './relation-model.js';
+import { relationAreaCategory, relationTypeOf } from './relation-catalog.js';
+import {
+  hasLegacyMultipolygonHoles,
+  migrateLegacyMultipolygonHoles,
+  migratePlanetAtlasMultipolygonHoles,
+} from '../relation/multipolygon.js';
 
 export const FILE_SCHEMA_VERSION = 6;
 export const DATA_MODEL_VERSION = 2;
@@ -39,7 +45,8 @@ const FEATURE_KEYS = new Set([
 ]);
 const NODE_KEYS = new Set(['id', 'x', 'y', 'tags', 'oid', 'osm']);
 const RELATION_KEYS = new Set([
-  'id', 'oid', 'type', 'a', 'b', 'name', 'tags', 'members', 'osm', 'extensions',
+  'id', 'oid', 'type', 'a', 'b', 'name', 'category', 'properties',
+  'style', 'styleRanges', 'label', 'display', 'tags', 'members', 'osm', 'extensions',
 ]);
 
 const renderEntry = (feature) => ({
@@ -104,7 +111,20 @@ export function isLayeredProject(value) {
  * that have not yet been assigned a permanent layer are kept in domain meta
  * (extensions/extra) rather than dropped.
  */
-export function toLayeredProject(project) {
+export function toLayeredProject(input) {
+  // Direct serializer/export callers may hand us an unvalidated legacy flat
+  // project. Normalize a clone so new files never write illegal way.holes and
+  // read-only projections do not mutate their input.
+  const hasAtlasHoles = Object.values(input?.extensions?.planetAtlas?.features || {})
+    .some((feature) => feature?.holes?.some((ring) => ring?.length >= 3));
+  const project = hasLegacyMultipolygonHoles(input) || hasAtlasHoles
+    ? (() => {
+        const copy = structuredClone(input);
+        migrateLegacyMultipolygonHoles(copy);
+        migratePlanetAtlasMultipolygonHoles(copy);
+        return copy;
+      })()
+    : input;
   const entities = {
     osm: { nodes: {}, ways: {}, relations: {} },
     ofmp: { assemblies: {}, texts: {}, guides: {} },
@@ -267,7 +287,6 @@ export function toLayeredProject(project) {
         oid: oidOf(feature),
         nodes: shared ? feature.nodes : [...(feature.nodes || [])],
         closed: isAreaRing(feature),
-        holes: shared ? feature.holes : clone(feature.holes || []),
         tags: osmTags,
         osm: osmMeta(feature.osm),
       };
@@ -286,6 +305,7 @@ export function toLayeredProject(project) {
     if (!entities.ofmp.assemblies[id]) entities.ofmp.assemblies[id] = record;
 
   for (const relation of project.relations || []) {
+    const relationRef = ref('relation', relation.id);
     entities.osm.relations[relation.id] = {
       id: relation.id,
       oid: oidOf(relation),
@@ -295,8 +315,9 @@ export function toLayeredProject(project) {
       members: relationMembers(project, relation),
       osm: osmMeta(relation.osm),
     };
-    domain.osmMeta[ref('relation', relation.id)] = {
-      category: relation.type,
+    domain.osmMeta[relationRef] = {
+      category: relation.category || relationAreaCategory(relation) || relationTypeOf(relation),
+      properties: clone(relation.properties || {}),
       name: relation.name || undefined,
       legacy: {
         type: relation.type,
@@ -306,6 +327,7 @@ export function toLayeredProject(project) {
       extensions: clone(relation.extensions || {}),
       extra: extra(relation, RELATION_KEYS),
     };
+    render.entities[relationRef] = renderEntry(relation);
   }
 
   const guides = project.extensions?.engineeringGuides;
@@ -561,6 +583,12 @@ export function flattenLayeredProject(data) {
       ...(legacy.a !== undefined ? { a: legacy.a } : {}),
       ...(legacy.b !== undefined ? { b: legacy.b } : {}),
       ...(meta.name ? { name: meta.name } : {}),
+      ...(meta.category ? { category: meta.category } : {}),
+      properties: clone(meta.properties || {}),
+      style: clone(styleOf(ref('relation', id)).style || {}),
+      styleRanges: clone(styleOf(ref('relation', id)).styleRanges || []),
+      label: clone(styleOf(ref('relation', id)).label || {}),
+      display: clone(styleOf(ref('relation', id)).display || {}),
       ...(hasKeys(relation.tags) ? { tags: clone(relation.tags) } : {}),
       ...(relation.members?.length ? { members: clone(relation.members) } : {}),
       ...(Number.isFinite(relation.oid) ? { oid: relation.oid } : {}),

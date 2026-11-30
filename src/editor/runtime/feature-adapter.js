@@ -5,6 +5,7 @@ import { entityRecord, listRefs, removeEntity } from './layered-runtime.js';
 
 const tagValue = (value) => (typeof value === 'string' ? value : String(value));
 const tagPresent = (value) => value != null && value !== '' && value !== 'no' && value !== 'false';
+const EMPTY_HOLES = [];
 
 // Fields with an explicit layer home. Anything else on a flat feature record is
 // editor metadata (openPath, attachment, generator marks…) which lives in the
@@ -94,22 +95,26 @@ function bindWay(project, ref) {
   const entity = project.entities.osm.ways[parsed.id];
   if (!entity) return null;
   entity.nodes ??= [];
-  entity.holes ??= [];
   entity.tags ??= {};
   const domain = (project.domain.osmMeta[ref] ??= { geometry: 'line' });
   domain.properties ??= structuredClone(domain.domainProperties || {});
+  const assembly = project.entities?.ofmp?.assemblies?.[parsed.id];
+  const spanOwner = assembly?.kind === 'line' ? (assembly.parameters ??= {}) : domain;
   const feature = {};
   define(feature, 'id', () => entity.id);
   define(feature, 'geometry', () => domain.geometry || 'line', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
   define(feature, 'nodes', () => entity.nodes, (value) => { entity.nodes = value; });
-  define(feature, 'holes', () => entity.holes, (value) => { entity.holes = value; });
+  define(feature, 'holes', () => entity.holes || EMPTY_HOLES, (value) => {
+    if (value?.length) entity.holes = value;
+    else delete entity.holes;
+  });
   define(feature, 'oid', () => entity.oid ?? null, (value) => { entity.oid = value; });
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
   bindOsmTags(feature, entity.tags, domain);
   define(feature, 'name', () => domain.displayName ?? entity.tags.name ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
-  define(feature, 'spans', () => (domain.spans ??= []), (value) => { domain.spans = value || []; });
+  define(feature, 'spans', () => (spanOwner.spans ??= []), (value) => { spanOwner.spans = value || []; });
   define(feature, 'routeMembers', () => (domain.routeMembers ??= []), (value) => { domain.routeMembers = value || []; });
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
@@ -550,8 +555,8 @@ export function adoptFeature(project, record, { invalidate = true, siblings = nu
     project.entities.osm.ways[id] = {
       id, oid: record.oid ?? null,
       nodes: [...(record.nodes || [])],
-      holes: structuredClone(record.holes || []),
       tags, osm: structuredClone(record.osm || null),
+      ...(record.holes?.length ? { holes: structuredClone(record.holes) } : {}),
     };
     const ref = osmRef('way', id);
     project.domain.osmMeta[ref] = {

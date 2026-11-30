@@ -29,6 +29,8 @@ export function renderView(project) {
       entities[ofmpRef('assembly', feature.id)] = value;
     }
   }
+  for (const relation of project?.relations || [])
+    if (relation?.id) entities[osmRef('relation', relation.id)] = entry(relation);
 
   const native = nativeEntities(project);
   for (const guide of Object.values(native.guides)) {

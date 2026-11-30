@@ -1,7 +1,6 @@
 import { rememberEndTarget,incomingEndTargetRoads } from '../../smart-roads/geometry/end-target.js';
 import {reflowSmartRoadMembers}from '../../smart-roads/model/member-reflow.js';
 import {
-  administrativeBoundaryIds,
   administrativePlaceId,
   boundaryCategory,
   isAdministrativeBoundary,
@@ -10,7 +9,6 @@ import {
   migrateAdministrativeRelations,
 } from './administrative-semantics.js';
 import { lockNewRailway } from './railway-lock.js';
-import {ensureAdministrativeTextStyle} from './administrative-style.js';
 import { planetParameters, planetExtent } from '../../planet/coordinates.js';
 import { materializeWorkspaceRoadMetrics, normalizePlanetRoadMetrics } from '../../planet/road-metrics.js';
 import { nextDrivingSide } from './driving-side.js';
@@ -40,6 +38,7 @@ import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
 import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, isLayeredProject, toLayeredProject } from './layered-schema.js';
 import { memberId } from './relation-model.js';
+import { migrateLegacyMultipolygonHoles, migratePlanetAtlasMultipolygonHoles } from '../relation/multipolygon.js';
 import { runtimeProject, isRuntimeProject } from '../runtime/runtime-project.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
 export const VERSION = FILE_SCHEMA_VERSION;
@@ -48,8 +47,12 @@ const withCategoryDefaults = (record) => {
   const defaults = CATEGORY_DEFAULT_WIDTHS[record.id] || {};
   return Object.assign(Object.create(defaults), record);
 };
-export const categories = BASE_CATEGORIES.map(withCategoryDefaults);
-const categoriesById = new Map(categories.map(record => [record.id, record]));
+const categoryRecords = BASE_CATEGORIES.map(withCategoryDefaults);
+// Internal records describe persisted geometry roles, not user-facing layers.
+// Keep them resolvable through category(id), while excluding them from style
+// packages, layer pickers and public catalog coverage checks.
+export const categories = categoryRecords.filter(record => !record.internal);
+const categoriesById = new Map(categoryRecords.map(record => [record.id, record]));
 export const category = (id,project) => legacySVGGeometry(id)
   ? withCategoryDefaults({ ...categories[0], geometry: legacySVGGeometry(id) })
   : categoriesById.get(id==='boundary'?boundaryCategory(8):id==='label_poi'?'custom_point':id)||projectCategory(id,project);
@@ -499,6 +502,12 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
       return false;
     }
   });
+  // `feature.holes` was an editor-only geometry shortcut. Promote it once to
+  // OSM multipolygon relations after validation, before history/render indexes
+  // see the project. The migration is idempotent and leaves ordinary no-hole
+  // polygons unchanged.
+  migrateLegacyMultipolygonHoles(p);
+  migratePlanetAtlasMultipolygonHoles(p);
   p.references = p.references.filter((r) => {
     try {
       if (tolerant && r && !Number.isFinite(r.opacity)) { r.opacity = 1; onRepair(`${r.id}.opacity`); }
@@ -578,16 +587,6 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   restoreSmartTrafficSides(p);
   repairOrphanSmartBindings(p);
   normalizeSmartMemberGaps(p);
-  if (p.relations.some((r) => isAdministrativeRelation(r))) {
-    const administrativeById = new Map([...p.features, ...Object.values(p.extensions?.planetAtlas?.features || {})]
-      .map((f) => [f.id, f]));
-    for (const relation of p.relations)
-      if (isAdministrativeRelation(relation))
-        for (const id of administrativeBoundaryIds(relation)) {
-          const f = administrativeById.get(id);
-          if (f) ensureAdministrativeTextStyle(p, f.category);
-        }
-  }
   normalizeProjectLineStyles(p);
   initializeObjectPaint(p);
   return p;

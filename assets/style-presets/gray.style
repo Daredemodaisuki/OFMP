@@ -1181,16 +1181,7 @@
         "enabled": false
       },
       "lineFamily": "road",
-      "widthUnits": "px",
-      "structureStyles": {
-        "bridge": {
-          "casingPattern": "solid",
-          "edgeColor": "#000000",
-          "backgroundColor": "#ffffff",
-          "backgroundWidthPx": 3.2,
-          "edgeWidthPx": 0.5
-        }
-      }
+      "widthUnits": "px"
     },
     "steps": {
       "color": "#fa8072",
@@ -1228,9 +1219,7 @@
         "bridge": {
           "casingPattern": "solid",
           "edgeColor": "#000000",
-          "backgroundColor": "#ffffff",
-          "backgroundWidthPx": 5,
-          "edgeWidthPx": 0.5
+          "backgroundColor": "#ffffff"
         }
       }
     },
@@ -1304,14 +1293,7 @@
         "enabled": false
       },
       "lineFamily": "road",
-      "widthUnits": "px",
-      "structureStyles": {
-        "bridge": {
-          "casingPattern": "solid",
-          "edgeColor": "#000000",
-          "backgroundColor": "#ffffff"
-        }
-      }
+      "widthUnits": "px"
     },
     "construction": {
       "color": "#d7dfe6",
@@ -3104,10 +3086,7 @@
         "weight": 400,
         "fontStyle": "normal"
       },
-      "areaStrokeWidthPx": 3,
-      "edgeColor": "#dfdddf",
-      "areaStrokeMinAreaPx": 75,
-      "areaStrokeOpacity": 0.329
+      "areaStrokeMinAreaPx": 75
     },
     "marketplace": {
       "color": "#fbf1df",
@@ -7818,6 +7797,51 @@
       "plaza": 15
     },
     "styleRanges": {
+      "prison": [
+        {
+          "minZoom": 10,
+          "maxZoom": 24,
+          "style": {
+            "areaStrokeWidthPx": 3,
+            "edgeColor": "#dfdddf",
+            "areaStrokeOpacity": 0.329
+          }
+        }
+      ],
+      "service": [],
+      "bus_guideway": [],
+      "bridleway": [
+        {
+          "minZoom": 16,
+          "maxZoom": 24,
+          "style": {
+            "structureStyles": {
+              "bridge": {
+                "casingPattern": "solid",
+                "edgeColor": "#000000",
+                "backgroundColor": "#ffffff",
+                "backgroundWidthPx": 3.2,
+                "edgeWidthPx": 0.5
+              }
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "minZoom": 17,
+          "maxZoom": 24,
+          "style": {
+            "structureStyles": {
+              "bridge": {
+                "backgroundWidthPx": 5,
+                "edgeWidthPx": 0.5
+              }
+            }
+          }
+        }
+      ],
+      "footbridge": [],
       "label_country": [
         {
           "minZoom": 4,
@@ -9045,6 +9069,19 @@
         }
       ],
       "cycleway": [
+        {
+          "minZoom": 16,
+          "maxZoom": 24,
+          "style": {
+            "structureStyles": {
+              "bridge": {
+                "casingPattern": "solid",
+                "edgeColor": "#000000",
+                "backgroundColor": "#ffffff"
+              }
+            }
+          }
+        },
         {
           "minZoom": 16,
           "maxZoom": 17,

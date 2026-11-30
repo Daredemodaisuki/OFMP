@@ -1,6 +1,6 @@
 import { osmRef } from '../entities/ref.js';
 import { pointInPolygon } from '../geometry/line-math.js';
-import { stitchChains } from '../geometry/stitch.js';
+import { closedRingNodes, stitchChains } from '../geometry/stitch.js';
 import { layerOpacity } from '../model/layer-opacity.js';
 import {
   RELATION_DEFAULT_STYLES,
@@ -52,7 +52,6 @@ const toPoints = (project, ids) =>
   (ids || []).map((id) => nodeOf(project, id)).filter(Boolean);
 
 export { stitchChains } from '../geometry/stitch.js';
-import { closedRingNodes } from '../geometry/stitch.js';
 
 const ringArea = (points) => {
   let area = 0;
@@ -477,6 +476,34 @@ export function hitRelation(
     const distance = geometryDistance(project, geometry, q);
     if (!Number.isFinite(distance) || distance > tolerance) continue;
     if (!best || distance < best.distance) best = { relationId: relation.id, distance };
+  }
+  return best;
+}
+
+/**
+ * Multipolygon paint belongs to the relation, but its outline and nodes remain
+ * editable through the real member way. This boundary hit is resolved before
+ * the relation's interior hit in the app.
+ */
+export function hitMultipolygonMemberWay(
+  project,
+  q,
+  { tolerance = 0, zoom = null } = {},
+) {
+  let best = null;
+  const features = new Map((project?.features || []).map((feature) => [feature.id, feature]));
+  for (const relation of project?.relations || []) {
+    if (relationTypeOf(relation) !== 'multipolygon' ||
+        !relationVisibleAtZoom(project, relation, zoom) || relationLocked(project, relation)) continue;
+    for (const member of relationMembers(project, relation)) {
+      if (member.type !== 'way') continue;
+      const feature = features.get(memberId(member));
+      if (!feature) continue;
+      const distance = chainDistance(project, closedRingNodes(feature), q);
+      if (distance > tolerance) continue;
+      if (!best || distance < best.distance)
+        best = { relationId: relation.id, featureId: feature.id, distance };
+    }
   }
   return best;
 }

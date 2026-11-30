@@ -80,6 +80,8 @@ export const relationTypeOf = (relation) => {
  */
 export function relationAreaCategory(relation) {
   if (relationTypeOf(relation) !== 'multipolygon') return null;
+  if (relation.category && relation.category !== 'multipolygon' &&
+      !String(relation.category).startsWith('relation_')) return relation.category;
   const category = osmCategoryFor(relation.tags || {}, 'polygon');
   return category === 'custom_polygon' ? null : category;
 }

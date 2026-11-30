@@ -91,27 +91,6 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
   for (const [id, way] of Object.entries(entities.ways || {})) assign('way', id, way.oid);
   for (const [id, relation] of Object.entries(entities.relations || {})) assign('relation', id, relation.oid);
 
-  // 带洞的面转成 multipolygon：外环保留原 way，洞生成匿名的 inner way。
-  const derivedWays = [];
-  const derivedRelations = [];
-  for (const [id, way] of Object.entries(entities.ways || {})) {
-    const holes = Array.isArray(way.holes) ? way.holes.filter((ring) => ring?.length > 2) : [];
-    if (!holes.length) continue;
-    const inner = holes.map((ring, index) => {
-      const ref = `${id}:hole:${index}`;
-      const xmlId = assign('way', ref, null);
-      derivedWays.push({ id: ref, xmlId, nodes: ring, tags: {}, closed: true });
-      return { type: 'way', ref, role: 'inner' };
-    });
-    const relationId = `${id}:multipolygon`;
-    derivedRelations.push({
-      id: relationId,
-      xmlId: assign('relation', relationId, null),
-      tags: { ...(way.tags || {}), type: 'multipolygon' },
-      members: [{ type: 'way', ref: id, role: 'outer' }, ...inner],
-    });
-  }
-
   const nodeMarkup = Object.entries(entities.nodes || {})
     .map(([id, node]) => ({ id, node, xmlId: ids.node.get(id) }))
     .sort((a, b) => a.xmlId - b.xmlId)
@@ -130,20 +109,13 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
     })
     .join('');
 
-  const wayMarkup = [
-    ...Object.entries(entities.ways || {}).map(([id, way]) => ({
+  const wayMarkup = Object.entries(entities.ways || {}).map(([id, way]) => ({
       id, xmlId: ids.way.get(id), nodes: way.nodes || [], tags: way.tags || {}, osm: way.osm,
       closed: way.closed,
-    })),
-    ...derivedWays.map((way) => ({
-      id: way.id, xmlId: way.xmlId, nodes: way.nodes,
-      tags: way.tags, closed: way.closed,
-      referenced: way.nodes.map((nodeId) => ids.node.get(nodeId)).filter(Number.isFinite),
-    })),
-  ]
+    }))
     .sort((a, b) => a.xmlId - b.xmlId)
     .map((way) => {
-      const refs = (way.referenced || way.nodes.map((nodeId) => ids.node.get(nodeId)))
+      const refs = way.nodes.map((nodeId) => ids.node.get(nodeId))
         .filter((value) => Number.isFinite(value));
       if (!refs.length) return '';
       // Area ways must be explicitly closed in OSM. Drawn areas and holes store
@@ -158,12 +130,9 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
     })
     .join('');
 
-  const relationMarkup = [
-    ...Object.entries(entities.relations || {}).map(([id, relation]) => ({
+  const relationMarkup = Object.entries(entities.relations || {}).map(([id, relation]) => ({
       id, xmlId: ids.relation.get(id), tags: relation.tags || {}, members: relation.members || [], osm: relation.osm,
-    })),
-    ...derivedRelations,
-  ]
+    }))
     .sort((a, b) => a.xmlId - b.xmlId)
     .map((relation) => {
       const members = [];
@@ -190,8 +159,6 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
       nodes: Object.keys(entities.nodes || {}).length,
       ways: Object.keys(entities.ways || {}).length,
       relations: Object.keys(entities.relations || {}).length,
-      derivedWays: derivedWays.length,
-      derivedRelations: derivedRelations.length,
     },
   };
 }

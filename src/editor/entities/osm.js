@@ -27,7 +27,6 @@ const wayEntry = (feature) => ({
   // OSM requires area ways to repeat the first node; drawn areas keep the
   // closing edge implicit, so the exporter has to normalise it.
   closed: isAreaRing(feature),
-  holes: feature.holes ? structuredClone(feature.holes) : [],
   tags: { ...(feature.tags || {}) },
   osm: feature.osm || null,
 });

@@ -5,6 +5,7 @@ import { uid } from '../model/model.js';
 import { validArea } from './topology.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
 import { pruneAdministrativeRelations } from '../model/administrative-semantics.js';
+import { migrateLegacyMultipolygonHoles } from '../relation/multipolygon.js';
 const clip = globalThis.polygonClipping;
 export const areaGeometry = (p, f) => ringPoints(p, f).map((r) => r.map((q) => [q.x, q.y]));
 
@@ -89,6 +90,7 @@ export function applyAreaParts(p, parts, { keepOriginals = false, sourceIds = pa
   p.features = p.features.filter((f) => !removed.has(f.id));
   const inserted = addFeatures(p, copies);
   p.relations = pruneAdministrativeRelations(p, removed);
+  migrateLegacyMultipolygonHoles(p);
   clearUnusedNodes(p);
   return inserted;
 }
@@ -109,6 +111,7 @@ export function applyAreaResult(p, ids, result, { keepOriginals = false, preserv
   p.features = p.features.filter((f) => !removed.has(f.id));
   const inserted = addFeatures(p, copies);
   p.relations = pruneAdministrativeRelations(p, removed);
+  migrateLegacyMultipolygonHoles(p);
   clearUnusedNodes(p);
   return inserted;
 }

@@ -1,6 +1,7 @@
 import { isTextFeature } from '../model/catalog.js';
 import { osmRef, ofmpRef } from '../entities/ref.js';
 import { nativeEntities } from '../entities/native.js';
+import { relationAreaCategory, relationTypeOf } from '../model/relation-catalog.js';
 
 const displayName = (feature) =>
   feature?.name && feature.name !== feature.tags?.name ? feature.name : undefined;
@@ -31,8 +32,9 @@ export function domainView(project) {
   for (const relation of project?.relations || []) {
     if (!relation?.id) continue;
     osmMeta[osmRef('relation', relation.id)] = {
-      category: relation.type,
+      category: relation.category || relationAreaCategory(relation) || relationTypeOf(relation),
       ...(relation.name ? { displayName: relation.name } : {}),
+      properties: structuredClone(relation.properties || {}),
     };
   }
 

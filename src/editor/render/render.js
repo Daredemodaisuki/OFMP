@@ -692,6 +692,7 @@ function drawProject(
     paintViewport = null,
     appendingPoints = false,
     flushSmartDraftEnds = false,
+    administrativeBoundaryNames = false,
   } = {},
 ) {
   const originalVisible = visible;
@@ -704,7 +705,8 @@ function drawProject(
   };
   const closedRoad = (f) => road(f) && f.nodes?.length > 2 && f.nodes[0] === f.nodes.at(-1);
   const engine = cache || new VectorTileCache();
-  const sourceTile = engine.sourceView(p, revision, layoutScale, viewport, originalVisible, labelDraft);
+  const renderOptions = { administrativeBoundaryNames };
+  const sourceTile = engine.sourceView(p, revision, layoutScale, viewport, originalVisible, labelDraft, renderOptions);
   if (onStage) onStage('source', performance.now());
   // Text entry changes only one visible feature, not the identity of the
   // source project. Keep its spatial/SVG indexes and clone the visible slice.
@@ -744,7 +746,7 @@ function drawProject(
   framePaths.widths = new WeakMap();
   if (onStage) onStage('smart', performance.now());
   visible = (f) => originalVisible(p.smartParents?.get(f.extensions?.smartPart?.parent) || f);
-  const labelKey = `${sourceTile.key}:${layoutScale}:${labels}`;
+  const labelKey = `${sourceTile.key}:${layoutScale}:${labels}:${administrativeBoundaryNames ? 1 : 0}`;
   const labelCache = engine.retainedLabels;
   const append = engine.pointAppend;
   // Icon-only appends don't enter text collision layout. Reuse the exact
@@ -752,7 +754,7 @@ function drawProject(
   const retainedLabels = appendingPoints && !labelDraft && append?.project === owner &&
     append.revision === revision && append.fromRevision === labelCache?.revision &&
     labelCache.owner === owner && labelCache.key === labelKey ? labelCache.decorations : null;
-  const entry = engine.layout(p, `${revision}:${sourceTile.key}`, layoutScale, visible, sourceTile.bounds, labels, retainedLabels),
+  const entry = engine.layout(p, `${revision}:${sourceTile.key}`, layoutScale, visible, sourceTile.bounds, labels, retainedLabels, renderOptions),
     queried = engine.query(entry, viewport, arrows ? scale : 0);
   // Ordinary source tiles share immutable world coordinates in a worker
   // snapshot. Their paths and terminals can outlive a tile or zoom level.

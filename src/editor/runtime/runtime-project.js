@@ -15,12 +15,19 @@ function relationRecords(data) {
   for (const [id, relation] of Object.entries(data.entities?.osm?.relations || {})) {
     const meta = data.domain?.osmMeta?.[relationRef(id)] || {};
     const legacy = meta.legacy || {};
+    const render = data.render?.entities?.[relationRef(id)] || {};
     records.push({
       id,
       ...(legacy.type || relation.tags?.type ? { type: legacy.type || relation.tags?.type } : {}),
       ...(legacy.a !== undefined ? { a: legacy.a } : {}),
       ...(legacy.b !== undefined ? { b: legacy.b } : {}),
       ...(meta.name ? { name: meta.name } : {}),
+      ...(meta.category ? { category: meta.category } : {}),
+      properties: clone(meta.properties || {}),
+      style: clone(render.style || {}),
+      styleRanges: clone(render.styleRanges || []),
+      label: clone(render.label || {}),
+      display: clone(render.display || {}),
       ...(hasKeys(relation.tags) ? { tags: clone(relation.tags) } : {}),
       ...(relation.members?.length ? { members: clone(relation.members) } : {}),
       ...(Number.isFinite(relation.oid) ? { oid: relation.oid } : {}),

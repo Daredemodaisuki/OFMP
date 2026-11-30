@@ -1,5 +1,6 @@
 import { FeatureSpatialIndex } from '../geometry/spatial-index.js';
 import {isAdministrativeBoundary,isAdministrativeRelation,administrativeBoundaryIds,administrativeLabelIndex,boundaryLabelGroups} from '../model/administrative-boundaries.js';
+import { administrativeTextStyle } from '../model/administrative-style.js';
 import { roadWidth } from './road-width.js';
 import { drivingSide } from '../model/driving-side.js';
 import {featureOpacity}from'../model/layer-opacity.js';
@@ -77,7 +78,15 @@ const objectVisibleAtZoom = (p, f, z) => {
 };
 // Sparse optional reference styles use the same starting values as the
 // editor; enabling one cannot silently inherit the road-name heuristics.
-const roadReferenceOptions = (ref) => (ref ? { minZoom: 13, maxZoom: 24, sizePx: 10, color: '#333333', ...ref } : null);
+const roadReferenceOptions = (ref, zoom) => {
+  if (!ref) return null;
+  const options = { minZoom: 13, maxZoom: 24, sizePx: 10, color: '#333333', ...ref };
+  // The stock 10 px shield follows the Carto close-zoom scale without
+  // duplicating a global road-reference object in every zoom range. A user
+  // supplied non-default size is an explicit fixed override.
+  if (Number(options.sizePx) === 10) options.sizePx = zoom >= 18 ? 12 : zoom >= 16 ? 11 : 10;
+  return options;
+};
 export const geometryVisibleAtZoom = (p, feature, zoom) =>
   !settings(p).lodEnabled ||
   feature.extensions?.svgSource ||
@@ -91,17 +100,18 @@ function minimumLabelZoom(project, feature, options, priority) {
   return Math.max(2, 19 - fallbackPriority / 7);
 }
 
-export const labelVisibleAtZoom = (p, feature, zoom, scale = 2 ** zoom / 156543.033928) => {
+export const labelVisibleAtZoom = (p, feature, zoom, scale = 2 ** zoom / 156543.033928, renderOptions = {}) => {
   if(featureOpacity(p,feature)<=0)return false;
   if (!objectVisibleAtZoom(p, feature, zoom)) return false;
   if (feature.geometry === 'line' && feature.properties?.ref) {
-    const ref = roadReferenceOptions(resolvedStyle(p, feature, zoom).roadRef);
+    const ref = roadReferenceOptions(resolvedStyle(p, feature, zoom).roadRef, zoom);
     if (ref?.enabled && zoom >= (ref.minZoom ?? 0) && zoom <= (ref.maxZoom ?? 24)) return true;
   }
-  const boundaryName=isAdministrativeBoundary(feature,p) && resolvedTextStyle(p,feature,zoom).boundaryNames &&
+  const boundaryName=renderOptions.administrativeBoundaryNames && isAdministrativeBoundary(feature,p) &&
     p.relations.some(r=>isAdministrativeRelation(r) && administrativeBoundaryIds(r).includes(feature.id));
   if (!labelText(feature, zoom) && !boundaryName) return false;
-  const options = resolvedTextStyle(p, feature, zoom),
+  const resolved = resolvedTextStyle(p, feature, zoom),
+    options = boundaryName ? administrativeTextStyle(p, feature.category, resolved) : resolved,
     priority = options.priority ?? defaultPriority(feature, p),
     min = minimumLabelZoom(p, feature, options, priority),
     max = options.maxZoom == null ? Infinity : Number(options.maxZoom);
@@ -330,10 +340,10 @@ export function arrowLayout(
   if (two) for (const marks of pairs.values()) if (marks.length === 2) out.push(...marks);
   return out;
 }
-export function labelLayout(p, features, scale, viewport = null, revision = null) {
+export function labelLayout(p, features, scale, viewport = null, revision = null, renderOptions = {}) {
   let waterLabels;
   const administrativeSource=p.viewportSource||p;
-  const administrativeIndex=administrativeSource.relations.some(r=>isAdministrativeRelation(r))
+  const administrativeIndex=renderOptions.administrativeBoundaryNames && administrativeSource.relations.some(r=>isAdministrativeRelation(r))
     ? administrativeLabelIndex(administrativeSource) : null;
   const makeCollisionIndex = () => {
     const index = new DynamicBoundsIndex(128 / scale);
@@ -363,17 +373,18 @@ export function labelLayout(p, features, scale, viewport = null, revision = null
       const boundary = administrativeIndex && isAdministrativeBoundary(feature, p);
       const hasRef = feature.geometry === 'line' && String(feature.properties?.ref || '').trim();
       if (!textName && !boundary && !hasRef) return [];
-      const options = resolvedTextStyle(p, feature, zoom);
+      const resolved = resolvedTextStyle(p, feature, zoom);
+      const options = boundary ? administrativeTextStyle(p, feature.category, resolved) : resolved;
       const priority = options.priority ?? defaultPriority(feature, p),
         out = [];
-      if(boundary && options.boundaryNames) {
+      if(boundary) {
         const groups=boundaryLabelGroups(administrativeSource,feature,administrativeIndex);
         for(const group of groups)if(!(options.areaMinPx>0 && group.area*scale*scale<options.areaMinPx))out.push({feature,
           options:{...options,offsetPx:group.side*Math.abs(options.offsetPx??10),position:'line'},
           textName:group.name,priority,administrativeSide:group.side});
         if(!groups.length && textName)out.push({feature,options,textName,priority});
       } else if (textName) out.push({ feature, options, textName, priority });
-      const ref = hasRef && roadReferenceOptions(resolvedStyle(p, feature, zoom).roadRef);
+      const ref = hasRef && roadReferenceOptions(resolvedStyle(p, feature, zoom).roadRef, zoom);
       if (ref?.enabled) {
         const refs = hasRef
           .split(';')
@@ -949,8 +960,8 @@ export class VectorTileCache {
   // boundary: objects outside the padded visible tiles, and detail hidden at
   // the current absolute zoom interval, never enter the expensive runtime
   // scene at all.
-  sourceView(p, revision, scale, viewport, visible = () => true, labelDraft = null) {
-    return withStyleResolutionCache(()=>this.sourceViewPrepared(p,revision,scale,viewport,visible,labelDraft));
+  sourceView(p, revision, scale, viewport, visible = () => true, labelDraft = null, renderOptions = {}) {
+    return withStyleResolutionCache(()=>this.sourceViewPrepared(p,revision,scale,viewport,visible,labelDraft,renderOptions));
   }
   ensureSourceIndex(p, revision) {
     if (this.sourceProject !== p || this.sourceRevision !== revision) {
@@ -985,7 +996,7 @@ export class VectorTileCache {
       this.sourceIndex = index;
     }
   }
-  sourceViewPrepared(p, revision, scale, viewport, visible = () => true, labelDraft = null) {
+  sourceViewPrepared(p, revision, scale, viewport, visible = () => true, labelDraft = null, renderOptions = {}) {
     if (!viewport) return { project: p, key: 'all' };
     this.ensureSourceIndex(p, revision);
     const detailed = osmZoom(scale) >= 20;
@@ -995,7 +1006,7 @@ export class VectorTileCache {
     const x2 = Math.ceil((viewport.x + viewport.w) / tile) * tile;
     const y2 = Math.ceil((viewport.y + viewport.h) / tile) * tile;
     const level = osmZoom(scale).toPrecision(15);
-    const key = [level, x, y, x2, y2, labelDraft?.id || ''].join(':');
+    const key = [level, x, y, x2, y2, labelDraft?.id || '', renderOptions.administrativeBoundaryNames ? 1 : 0].join(':');
     if (this.sourceViews.has(key)) return this.sourceViews.get(key);
 
     const pad = detailed ? Math.max(50, 300 / Math.max(scale, 1e-9)) : Math.max(500, 300 / Math.max(scale, 1e-9));
@@ -1018,6 +1029,7 @@ export class VectorTileCache {
                   : feature,
                 zoom,
                 scale,
+                renderOptions,
               )),
         )
         .map((feature) => feature.id),
@@ -1074,10 +1086,10 @@ export class VectorTileCache {
         (geometryPaintedAtZoom(p, feature, zoom) || labelVisibleAtZoom(p, feature, zoom, scale)));
     });
   }
-  layout(p, revision, scale, visible = () => true, labelViewport = null, includeLabels = true, retainedLabels = null) {
-    return withStyleResolutionCache(()=>this.layoutPrepared(p,revision,scale,visible,labelViewport,includeLabels,retainedLabels));
+  layout(p, revision, scale, visible = () => true, labelViewport = null, includeLabels = true, retainedLabels = null, renderOptions = {}) {
+    return withStyleResolutionCache(()=>this.layoutPrepared(p,revision,scale,visible,labelViewport,includeLabels,retainedLabels,renderOptions));
   }
-  layoutPrepared(p, revision, scale, visible = () => true, labelViewport = null, includeLabels = true, retainedLabels = null) {
+  layoutPrepared(p, revision, scale, visible = () => true, labelViewport = null, includeLabels = true, retainedLabels = null, renderOptions = {}) {
     if (this.project !== p || this.revision !== revision) {
       this.levels.clear();
       this.project = p;
@@ -1088,7 +1100,7 @@ export class VectorTileCache {
     // they do not spend time measuring and colliding text that will never be
     // painted. The default remains the historical label-enabled behaviour for
     // callers that do not pass the sixth argument.
-    const key = `${scale.toPrecision(12)}:${includeLabels ? 1 : 0}`;
+    const key = `${scale.toPrecision(12)}:${includeLabels ? 1 : 0}:${renderOptions.administrativeBoundaryNames ? 1 : 0}`;
     if (this.levels.has(key)) return this.levels.get(key);
     const zoom = osmZoom(scale),
       geometryFeatures = [],
@@ -1107,7 +1119,7 @@ export class VectorTileCache {
       else if (geometryVisibleAtZoom(p, feature, zoom)) {
         geometryFeatures.push(feature);
         features.push(feature);
-      } else if (labelVisibleAtZoom(p, feature, zoom, scale)) features.push(feature);
+      } else if (labelVisibleAtZoom(p, feature, zoom, scale, renderOptions)) features.push(feature);
     }
     for (const f of geometryFeatures) {
       if (f.nodes.length > 4096) {
@@ -1137,7 +1149,7 @@ export class VectorTileCache {
       if(root)sourceGeometry.insert(f,{x:root.x-pad,y:root.y-pad,x2:root.x2+pad,y2:root.y2+pad});
     }
     if (includeLabels && !retainedLabels)
-      for (const mark of labelLayout(p, features, scale, labelViewport, this.revision)) decorations.insert(mark, mark.box);
+      for (const mark of labelLayout(p, features, scale, labelViewport, this.revision, renderOptions)) decorations.insert(mark, mark.box);
     const entry = {
       project: p,
       features,

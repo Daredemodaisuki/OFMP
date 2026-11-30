@@ -3220,10 +3220,7 @@
         "weight": 400,
         "fontStyle": "normal"
       },
-      "areaStrokeWidthPx": 3,
-      "edgeColor": "#888888",
-      "areaStrokeMinAreaPx": 75,
-      "areaStrokeOpacity": 0.329
+      "areaStrokeMinAreaPx": 75
     },
     "marketplace": {
       "color": "#ffffe5",
@@ -7791,6 +7788,17 @@
       "plaza": 15
     },
     "styleRanges": {
+      "prison": [
+        {
+          "minZoom": 10,
+          "maxZoom": 24,
+          "style": {
+            "areaStrokeWidthPx": 3,
+            "edgeColor": "#888888",
+            "areaStrokeOpacity": 0.329
+          }
+        }
+      ],
       "label_country": [
         {
           "minZoom": 4,
