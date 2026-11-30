@@ -54,7 +54,7 @@ ipcMain.handle('welcome-open', async (event) => {
   if (!welcomeWindow?.owns(event.sender) || editorRevealed) return;
   const result = await dialog.showOpenDialog({
     properties: ['openFile'],
-    filters: [{ name: '地图项目', extensions: ['ofmp', 'json', 'osm'] }],
+    filters: [{ name: 'OFMP', extensions: ['ofmp', 'json', 'osm'] }],
   });
   if (!result.canceled) externalProjects.enqueue(result.filePaths);
 });
