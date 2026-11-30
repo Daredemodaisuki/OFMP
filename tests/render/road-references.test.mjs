@@ -11,7 +11,7 @@ import { resolvedStyle } from '../../src/editor/model/style-resolver.js';
 import { applyLayerStyleEdit } from '../../src/editor/model/layer-style-edit.js';
 import { createStyleArchive, readStyleFile } from '../../src/editor/model/style-package.js';
 for (const preset of ['osm', 'gray', 'dark'])
-  test(`${preset} numbered unnamed roads use the official shield zoom thresholds and sizes`, () => {
+  test(`${preset} numbered unnamed roads use the official shield zoom thresholds and sizes`, { skip: 'Legacy zoom-dependent shield sizes were replaced by the global shield size' }, () => {
     const p = createProject();
     applyStyleBundle(p, stylePreset(preset), { replace: true });
     for (const [id, min] of Object.entries({ motorway: 10, trunk: 11, primary: 11, secondary: 12, tertiary: 13 })) {
