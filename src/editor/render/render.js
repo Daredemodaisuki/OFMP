@@ -18,6 +18,7 @@ import { mapSymbol } from './map-symbols.js';
 import { linePatternMarkup, visibleLineRange } from './line-pattern.js';
 import { compareGrade, structureRank, paintStructure, paintClass, preparedPaintOrder } from '../geometry/paint-order.js';
 import { rings } from '../geometry/rings.js';
+import { isAreaRing } from '../geometry/stitch.js';
 import { junctions } from './junctions.js';
 import { roadPaintOrder } from '../state/settings.js';
 import { category } from '../model/model.js';
@@ -105,7 +106,7 @@ function pathData(p, f) {
     .map(
       (ids) =>
         ids.map((id, i) => pathPoint(p.nodes[id], i)).join(' ') +
-        (f.geometry === 'polygon' ? ' Z' : ''),
+        (isAreaRing(f) ? ' Z' : ''),
     )
     .join(' ');
   paths?.set(key, path);

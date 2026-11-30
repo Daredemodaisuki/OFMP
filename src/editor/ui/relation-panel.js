@@ -524,6 +524,10 @@ export function installRelationPanel(deps) {
     if (data.memberRemove !== undefined) {
       const member = currentMembers()[Number(data.memberRemove)];
       if (member) withEdit(() => removeMembers(p, currentId, [memberKey(member)]), '移除关系成员');
+      if (currentId && !relationOf(currentId)) {
+        currentId = null;
+        deps.setSelectedRelations([]);
+      }
       return;
     }
     if (data.tagAdd !== undefined) {

@@ -38,7 +38,8 @@ import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
 import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, isLayeredProject, toLayeredProject } from './layered-schema.js';
 import { memberId } from './relation-model.js';
-import { migrateLegacyMultipolygonHoles, migratePlanetAtlasMultipolygonHoles } from '../relation/multipolygon.js';
+import { migrateLegacyMultipolygonHoles, migrateMultipolygonMemberGeometry, migratePlanetAtlasMultipolygonHoles } from '../relation/multipolygon.js';
+import { collapseSingleOuterMultipolygon } from '../relation/commands.js';
 import { runtimeProject, isRuntimeProject } from '../runtime/runtime-project.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
 export const VERSION = FILE_SCHEMA_VERSION;
@@ -150,6 +151,10 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   // 旧文件的 `{a,b}` 行政关系在读取时统一成标准 boundary 关系，之后行政
   // 工具、渲染与导出都只读成员，不再写 a/b。
   migrateAdministrativeRelations(p);
+  // Normalize member geometry before validating category/geometry pairs. Older
+  // files store multipolygon members as polygons while relation_part now means
+  // line; doing this later would reject the file before migration can run.
+  migrateMultipolygonMemberGeometry(p);
   materializeWorkspaceRoadMetrics(p);
   if (
     !['local', 'planet'].includes(p.coordinateSystem?.type) ||
@@ -415,9 +420,10 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
         !layer ||
         (layer.geometry !== f.geometry &&
           !(f.category === 'svg_path' && f.geometry === 'polygon') &&
-          !(f.openPath === true && layer.geometry === 'polygon' && f.geometry === 'line')) ||
+          !(f.openPath === true && layer.geometry === 'polygon' && f.geometry === 'line') &&
+          !(f.geometry === 'line' && f.extensions?.ring === true && layer.geometry === 'polygon')) ||
         !Array.isArray(f.nodes) ||
-        f.nodes.length < (f.openPath && f.geometry === 'polygon' ? 2 : { point: 1, line: 2, polygon: 3 }[f.geometry]) ||
+        f.nodes.length < (f.extensions?.ring && f.geometry === 'line' ? 3 : f.openPath && f.geometry === 'polygon' ? 2 : { point: 1, line: 2, polygon: 3 }[f.geometry]) ||
         f.nodes.some((id) => !Object.hasOwn(p.nodes, id)) ||
         !Number.isFinite(f.level) ||
         typeof f.name !== 'string'
@@ -855,6 +861,11 @@ export function removeFeatures(p, ids) {
     for (const id of allNodes(feature)) detachedNodes.delete(id);
   }
   const removedMembers = new Set([...removed, ...detachedNodes]);
+  const collapseRelations = new Set();
+  for (const relation of p.relations)
+    if ((relation.members || []).some((member) =>
+      member?.type === 'way' && member.role === 'inner' && removedMembers.has(memberId(member))))
+      collapseRelations.add(relation.id);
   p.relations = p.relations.flatMap((relation) => {
     if (relation.type === 'crossing')
       return !removed.has(relation.a) && !removed.has(relation.b) ? [relation] : [];
@@ -875,6 +886,7 @@ export function removeFeatures(p, ids) {
     return members.length === relation.members.length ? [relation] : [{ ...relation, members }];
   });
   for (const id of detachedNodes) delete p.nodes[id];
+  for (const id of collapseRelations) collapseSingleOuterMultipolygon(p, id);
   for(const parent of incoming)if(!removed.has(parent.id)){
     for(const [key,target]of Object.entries(parent.extensions?.smartEndTargets||{}))
       if(removed.has(target.targetId))delete parent.extensions.smartEndTargets[key];

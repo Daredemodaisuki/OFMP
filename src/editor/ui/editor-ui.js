@@ -24,6 +24,7 @@ export function layerMarkup(p, { active, hidden, locked, viewOnly, expanded, que
   const defaultFavorites = new Set([...COMMON_TYPES]);
   defaultFavorites.add('label_suburb');
   defaultFavorites.add('label_neighbourhood');
+  defaultFavorites.add('relation_part');
   const favorites = new Set(config.favorites || defaultFavorites),
     groups = orderedGroups(categories),
     term = query.trim().toLowerCase();
@@ -50,7 +51,7 @@ export function layerMarkup(p, { active, hidden, locked, viewOnly, expanded, que
     const focused = focusGroup === group;
     const display = focused ? matches : matches.filter(
       (c) => mobile || term || expanded.has(group) || favorites.has(c.id) || c.id === active ||
-        group === '矢量对象',
+        group === '矢量对象' || group === '关系',
     );
     const remaining = focused ? 0 : matches.length - display.length;
     const groupKey = 'group:' + group,

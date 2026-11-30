@@ -69,7 +69,8 @@ test('OSM XML imports nodes, ways, relations and keeps the OSM id as oid', () =>
   assert.equal(road.nodes.length, 2);
 
   const building = byOid(project, 11);
-  assert.equal(building.geometry, 'polygon');
+  assert.equal(building.geometry, 'line');
+  assert.equal(building.extensions.ring, true);
 
   const place = byOid(project, 5);
   assert.equal(place.geometry, 'point');

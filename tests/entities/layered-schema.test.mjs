@@ -226,17 +226,41 @@ test('draft v6 files with a point table still load', () => {
   assert.ok(restored.features.some((feature) => feature.id === featureId));
 });
 
-test('polygon holes stay in the OSM entity so a bare entities.osm export keeps them', () => {
+test('polygon holes become a multipolygon inner way through the layered file', () => {
   const project = createProject();
   const building = addFeature(project, 'building', points([0, 0], [10, 0], [10, 10], [0, 10]), {});
-  building.holes = [building.nodes.slice(0, 3)];
+  const holeNodes = points([2, 2], [4, 2], [4, 4], [2, 4]).map((point) => {
+    const id = crypto.randomUUID();
+    project.nodes[id] = point;
+    return id;
+  });
+  building.holes = [holeNodes];
 
   const data = JSON.parse(serializeProject(project));
-  assert.deepEqual(data.entities.osm.ways[building.id].holes, building.holes);
+  const relationId = `${building.id}:multipolygon`;
+  const relation = data.entities.osm.relations[relationId];
+  assert.ok(relation, 'the hole is promoted to a multipolygon relation');
+  assert.deepEqual(
+    relation.members.map((member) => member.role),
+    ['outer', 'inner'],
+  );
+  // 旧断言：way 不再携带 holes。
+  // assert.deepEqual(data.entities.osm.ways[building.id].holes, building.holes);
+  assert.equal(data.entities.osm.ways[building.id].holes, undefined);
   assert.equal(data.domain.osmMeta[`osm:way:${building.id}`].holes, undefined);
+  const inner = relation.members.find((member) => member.role === 'inner');
+  assert.deepEqual(data.entities.osm.ways[inner.ref].nodes, holeNodes);
 
   const restored = fromLayeredProject(data);
-  assert.deepEqual(restored.features.find((feature) => feature.id === building.id).holes, building.holes);
+  assert.ok(restored.relations.some((item) => item.id === relationId));
+  assert.deepEqual(
+    restored.features.find((feature) => feature.id === building.id).holes,
+    [],
+  );
+  assert.deepEqual(
+    restored.features.find((feature) => feature.id === inner.ref).nodes,
+    holeNodes,
+  );
 });
 
 test('text exportPolicy is written from the feature instead of being forced', () => {

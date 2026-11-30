@@ -1017,6 +1017,7 @@ export class VectorTileCache {
         .filter(
           (feature) =>
             visible(feature) &&
+            feature.category !== 'relation_part' &&
             (feature.extensions?.svgSource ||
               geometryVisibleAtZoom(p, feature, zoom) ||
               // A place name may have a wider range than its point/icon
@@ -1112,6 +1113,8 @@ export class VectorTileCache {
       multipolygonMembers = multipolygonMemberWayIds(p);
     for (const feature of p.features) {
       if (!visible(feature)) continue;
+      // The member layer is geometry-only and never paints on its own.
+      if (feature.category === 'relation_part') continue;
       // Multipolygon outers/inners are geometry for the relation. Painting them
       // as ordinary features would cover the hole and double-fill the area.
       if (multipolygonMembers.has(feature.id)) continue;

@@ -345,6 +345,12 @@ const labelTemplates = new Map(LABEL_TYPES.map((item) => [`label_${item.id}`, it
 const defaultLabelTemplate = LABEL_TYPES.find((item) => item.id === LABEL_DEFAULT_PLACE);
 export function ensureProperties(f) {
   f.properties ??= {};
+  // Multipolygon member geometry is untyped; do not synthesize editable
+  // business defaults on the internal member layer.
+  if (f.category === 'relation_part') {
+    f.properties = {};
+    return;
+  }
   // Each railway path represents one alignment. Legacy road controls and
   // aggregate track counts must not survive as hidden railway properties.
   if (isRail(f.category))

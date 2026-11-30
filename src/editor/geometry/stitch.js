@@ -5,8 +5,14 @@
  * Lives in the geometry layer so both relation commands and the renderer can
  * use the same ring assembly without a model -> render dependency.
  */
-/** An area whose closing edge is implicit (drawn polygons, not open faces). */
-export const isAreaRing = (feature) => feature?.geometry === 'polygon' && !feature.openPath;
+/**
+ * A ring whose closing edge may be implicit: drawn polygons and multipolygon
+ * member lines explicitly marked with `extensions.ring`. The marker keeps the
+ * line representation without duplicating the first node in storage.
+ */
+export const isAreaRing = (feature) =>
+  (feature?.geometry === 'polygon' && !feature.openPath) ||
+  (feature?.geometry === 'line' && feature?.extensions?.ring === true);
 
 /**
  * Node ring for an area feature, with the closing node made explicit.

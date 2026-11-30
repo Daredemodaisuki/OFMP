@@ -1099,6 +1099,16 @@ body input[type='range']:focus-visible {
   border-left-color: #6f838b;
   padding-left: 8px;
 }
+.active-layer-badge.mixed {
+  border-color: #fff;
+  background: transparent;
+  box-shadow: none;
+  color: #fff;
+}
+.active-layer-badge.mixed span {
+  border-left: 0;
+  padding-left: 0;
+}
 .zoom {
   right: 16px;
   bottom: 16px;

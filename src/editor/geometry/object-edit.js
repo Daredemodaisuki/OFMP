@@ -25,7 +25,7 @@ import {
   isAdministrativeRelation,
   isLegacyAdministrativeRelation,
 } from '../model/administrative-semantics.js';
-import { memberId } from '../model/relation-model.js';
+import { memberId, relationMembers } from '../model/relation-model.js';
 
 const widthKeys = new Set(['widthM', 'widthPx', 'screenFloorPx', 'innerWidthRatio', 'secondaryWidthRatio']);
 
@@ -234,22 +234,54 @@ export function transformObjects(p, ids, { center, scaleX = 1, scaleY = 1, rotat
   for (const relation of work.relations) Object.assign(relation.anchor, apply(relation.anchor));
   return work;
 }
-export function copyObjects(p, ids) {
-  const selected = moveGroup(p, ids),
+const isMultipolygon = (relation) =>
+  relation?.type === 'multipolygon' || relation?.tags?.type === 'multipolygon';
+
+export function copyObjects(p, ids, { relationIds = [] } = {}) {
+  const requested = new Set(ids || []);
+  const explicitRelations = new Set(relationIds);
+  const candidates = (p.relations || []).filter((relation) =>
+    isMultipolygon(relation) &&
+    (explicitRelations.has(relation.id) ||
+      relationMembers(p, relation).some((member) =>
+        member.type === 'way' && requested.has(memberId(member)))));
+  // When copying an outer directly, prefer the holed relation it belongs to
+  // over unrelated parent/overlay relations that also reference the same way.
+  const holed = explicitRelations.size ? [] : candidates.filter((relation) =>
+    relationMembers(p, relation).some((member) => member.type === 'way' && member.role === 'inner'));
+  const compositeRelations = explicitRelations.size
+    ? candidates.filter((relation) => explicitRelations.has(relation.id))
+    : holed.length ? holed : candidates;
+  const compositeMemberIds = new Set();
+  for (const relation of compositeRelations)
+    for (const member of relationMembers(p, relation))
+      if (member.type === 'way') compositeMemberIds.add(memberId(member));
+  const selected = moveGroup(p, [...new Set([...requested, ...compositeMemberIds])]),
     members = [...selected];
   const features = p.features
     .filter((f) => selected.has(f.id))
     .map((f) => ({ ...structuredClone(f), style: { ...p.styles[f.category], ...f.style } }));
   if (!features.length) throw Error('请先选择对象');
+  if (compositeRelations.length)
+    for (const feature of features)
+      if (compositeMemberIds.has(feature.id)) {
+        // New composite members must not keep the copied member's parent
+        // assembly/relation identity. The copied relation is their only parent.
+        delete feature.extensions?.smartPart;
+        delete feature.extensions?.detachedFrom;
+      }
   const nodes = Object.fromEntries([...new Set(features.flatMap(allNodes))].map((id) => [id, { ...p.nodes[id] }]));
   return {
     format: 'ofmp-object-clipboard',
     version: 1,
-    selection: [...ids],
+    selection: compositeRelations.length ? [...members] : [...(ids || [])],
+    preserveLayers: compositeRelations.length > 0,
     ...copySmartRelationships(p, members),
     features,
     nodes,
-    relations: relationsForCopy(p, members),
+    relations: compositeRelations.length
+      ? compositeRelations.map((relation) => structuredClone(relation))
+      : relationsForCopy(p, members),
     lineOverlaps: structuredClone(
       (p.extensions.lineOverlaps || []).filter((r) => selected.has(r.above) && selected.has(r.below)),
     ),
@@ -340,6 +372,7 @@ export function pasteObjects(p, clip, offset, { target = null } = {}) {
       p.extensions.lineOverlaps.push({ ...r, above: features.get(r.above), below: features.get(r.below) });
   }
   pasteRelations(p, clip.relations, { featureIds: features, nodeIds: nodes, offset });
+  if (clip.preserveLayers) return inserted;
   if (target === null) return inserted;
   const explicit = Array.isArray(clip.selection)
     ? new Set(clip.selection.map((id) => features.get(id)))

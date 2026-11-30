@@ -12,6 +12,8 @@ import {
   administrativePlaceId,
   isAdministrativeRelation,
 } from '../model/administrative-semantics.js';
+import { relationTypeOf } from '../model/relation-catalog.js';
+import { memberId } from '../model/relation-model.js';
 import { materializeSVG } from '../import/svg-source.js';
 import { showForm } from './editor-ui.js';
 import { esc } from '../render/render.js';
@@ -27,6 +29,15 @@ import { createNameLibraryPanel } from './name-library-panel.js';
 const $ = (id) => document.getElementById(id),
   name = (f) => f.name || category(f.category).name;
 const operations = { union: '合并面', difference: '相减 / 裁切', intersection: '取相交区域', xor: '排除重叠区域' };
+
+/** Area results with holes become multipolygon relations; select those, not the member ways. */
+function owningMultipolygonIds(project, featureIds) {
+  const ids = new Set(featureIds);
+  return [...new Set((project?.relations || [])
+    .filter((relation) => relationTypeOf(relation) === 'multipolygon' &&
+      (relation.members || []).some((member) => member.type === 'way' && ids.has(memberId(member))))
+    .map((relation) => relation.id))];
+}
 
 function attachDeviationSlider(dialog, inputId, update, delay = 0) {
   const number = dialog.querySelector(`#${inputId}`);
@@ -636,7 +647,9 @@ export function installAdvanced(api) {
               // remain on their original layers after the cut.
               preserveIds: v.areaOperation === 'difference' ? ids.slice(1) : [],
             });
-          api.select(copies.map((f) => f.id));
+          const relationIds = owningMultipolygonIds(p, copies.map((f) => f.id));
+          if (relationIds.length) api.selectRelations(relationIds);
+          else api.select(copies.map((f) => f.id));
         }, operations[v.areaOperation]);
         return ok;
       },

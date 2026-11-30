@@ -159,15 +159,16 @@ export function moveAreaTagsToRelation(project, relation, outerWayIds, allWayIds
 }
 
 /**
- * Keep the area object's domain/render state on the relation. Member ways are
- * geometry-only objects, so they retain linear OSM tags but no area category,
- * business properties or per-object paint.
+ * Fill the area object's domain/render state on the relation when it is still
+ * empty. Member ways are left untouched: older files legitimately keep their
+ * own category, name, properties and style on the outer way, and deleting the
+ * relation must not erase that authored data.
  */
-export function normalizeMultipolygonDomain(project, relation, preferredSource = null) {
+export function normalizeMultipolygonDomain(project, relation) {
   if (relationTypeOf(relation) !== 'multipolygon') return relation;
-  const { outer, inner } = multipolygonWaysByRole(project, relation);
-  const source = preferredSource || outer.map((id) => wayById(project, id))
-    .find((feature) => feature && feature.category !== 'relation_part') || null;
+  const source = multipolygonWaysByRole(project, relation).outer
+    .map((id) => wayById(project, id))
+    .find((feature) => feature && feature.geometry === 'polygon' && feature.category !== 'relation_part') || null;
   const inferred = relationAreaCategory(relation) ||
     (source?.category && source.category !== 'relation_part' ? source.category : null) ||
     'custom_polygon';
@@ -177,10 +178,28 @@ export function normalizeMultipolygonDomain(project, relation, preferredSource =
   relation.name ||= relation.tags?.name || source?.name || '';
   for (const key of ['style', 'styleRanges', 'label', 'display'])
     if (relation[key] === undefined && source?.[key] !== undefined) relation[key] = clone(source[key]);
+  return relation;
+}
 
-  for (const id of [...outer, ...inner]) {
-    const way = wayById(project, id);
-    if (!way) continue;
+const closedMember = (way) =>
+  way?.geometry === 'polygon'
+    ? !way.openPath
+    : way?.extensions?.ring === true ||
+      (way?.nodes?.length > 2 && way.nodes[0] === way.nodes.at(-1));
+
+const hasData = (value) =>
+  Array.isArray(value) ? value.length > 0 : !!value && typeof value === 'object' ? Object.keys(value).length > 0 : false;
+
+/**
+ * Area members move their authored data to the relation, then become untyped
+ * member lines. Semantic line members (roads, barriers, custom lines) keep
+ * their own layer and data; the relation never rewrites them.
+ */
+function adoptMemberData(scope, relation, way, role) {
+  if (!way) return;
+  const area = way.geometry === 'polygon' || way.category === 'relation_part';
+  if (!area) return;
+  if (role !== 'outer') {
     way.category = 'relation_part';
     way.name = '';
     way.properties = {};
@@ -188,9 +207,73 @@ export function normalizeMultipolygonDomain(project, relation, preferredSource =
     way.styleRanges = [];
     way.label = {};
     way.display = {};
-    clearLegacyHoles(project, way);
+    return;
   }
-  return relation;
+  const placeholder = !relation.category ||
+    relation.category === 'multipolygon' || relation.category.startsWith('relation_');
+  if (placeholder && way.category && way.category !== 'relation_part')
+    relation.category = way.category;
+  const moved = {};
+  for (const key of ['properties', 'style', 'styleRanges', 'label', 'display'])
+    if (!hasData(relation[key]) && hasData(way[key])) {
+      relation[key] = clone(way[key]);
+      moved[key] = true;
+    }
+  if (!relation.name && way.name) {
+    relation.name = way.name;
+    moved.name = true;
+  }
+
+  way.category = 'relation_part';
+  if (moved.name) way.name = '';
+  if (moved.properties) way.properties = {};
+  if (moved.style) way.style = {};
+  if (moved.styleRanges) way.styleRanges = [];
+  if (moved.label) way.label = {};
+  if (moved.display) way.display = {};
+}
+
+/**
+ * Multipolygon members are ways stored as `line + ring`. Area members become
+ * untyped members on the dedicated member layer; semantic lines keep their
+ * existing category and style. Existing files are migrated idempotently.
+ */
+export function migrateMultipolygonMemberGeometry(scope) {
+  const features = (scope?.features || []).filter((feature) => feature && typeof feature === 'object');
+  const byId = new Map(features.map((feature) => [feature.id, feature]));
+  let changed = 0;
+  const mark = (way) => {
+    if (!way) return;
+    const ring = closedMember(way);
+    let next = false;
+    if (way.geometry !== 'line') {
+      way.geometry = 'line';
+      next = true;
+    }
+    if (ring && way.extensions?.ring !== true) {
+      way.extensions = { ...(way.extensions || {}), ring: true };
+      next = true;
+    } else if (!ring && way.extensions?.ring === true) {
+      const extensions = { ...way.extensions };
+      delete extensions.ring;
+      way.extensions = extensions;
+      next = true;
+    }
+    if (next) changed++;
+  };
+  for (const relation of scope?.relations || []) {
+    if (!relation || typeof relation !== 'object' || relationTypeOf(relation) !== 'multipolygon') continue;
+    for (const member of relation.members || []) {
+      if (member?.type !== 'way') continue;
+      const way = byId.get(memberId(member));
+      adoptMemberData(scope, relation, way, member.role || 'outer');
+      mark(way);
+    }
+  }
+  // Leftover members from a deleted relation keep the ring representation.
+  for (const feature of features)
+    if (feature?.category === 'relation_part') mark(feature);
+  return changed;
 }
 
 /**
@@ -219,8 +302,8 @@ export function createMultipolygon(project, wayIds, { tags = null, moveTags = tr
       members.filter((member) => member.role === 'outer').map((member) => member.ref),
       ids,
     );
-  normalizeMultipolygonDomain(project, relation, wayById(project,
-    members.find((member) => member.role === 'outer')?.ref));
+  migrateMultipolygonMemberGeometry(project);
+  normalizeMultipolygonDomain(project, relation);
   orderMembersByConnectivity(project, relation.id);
   return relation;
 }
@@ -263,6 +346,7 @@ export function updateMultipolygon(project, relationId, extraWayIds = []) {
     merged.filter((member) => member.role === 'outer').map((member) => member.ref),
     ids,
   );
+  migrateMultipolygonMemberGeometry(project);
   normalizeMultipolygonDomain(project, relation);
   orderMembersByConnectivity(project, relation.id);
   return relation;
@@ -315,8 +399,9 @@ export function relationAreaFeature(project, relation, probe = null) {
 /** Turn a drawn polygon into a multipolygon relation, reusing its feature id. */
 export function convertFeatureToMultipolygon(project, featureId) {
   const feature = wayById(project, featureId);
-  if (!feature || feature.geometry !== 'polygon') throw Error('请选择一个面');
+  if (!feature) throw Error('请选择一个面');
   if (feature.openPath) throw Error('开放的面无法转换为多面关系');
+  if (!closedMember(feature)) throw Error('请选择一个面');
   const existing = multipolygonRelationsForWays(project, [featureId]);
   const holes = (legacyHoles(project, feature) || []).filter((ring) => ring.length >= 3);
   const relationIds = new Set((project.relations || []).map((item) => item.id));
@@ -338,15 +423,17 @@ export function convertFeatureToMultipolygon(project, featureId) {
     if (extras.length) updateMultipolygon(project, relation.id, extras);
   }
   clearLegacyHoles(project, feature);
-  normalizeMultipolygonDomain(project, relation, feature);
+  migrateMultipolygonMemberGeometry(project);
+  normalizeMultipolygonDomain(project, relation);
   return relation;
 }
 
 function ringWay(project, nodeIds, id = uid()) {
   const [way] = addFeatures(project, [{
-    id, category: 'relation_part', geometry: 'polygon', nodes: [...nodeIds],
+    id, category: 'relation_part', geometry: 'line', nodes: [...nodeIds],
     name: '', level: 0, structure: 'ground', style: {}, styleRanges: [],
-    label: {}, display: {}, tags: {}, properties: {}, spans: [], routeMembers: [], extensions: {},
+    label: {}, display: {}, tags: {}, properties: {}, spans: [], routeMembers: [],
+    extensions: { ring: true },
   }]);
   return way;
 }
@@ -367,22 +454,23 @@ export function appendInnerWay(project, relationId, points) {
 
 export const hasLegacyMultipolygonHoles = (project) =>
   (project?.features || []).some((feature) =>
-    feature?.geometry === 'polygon' && legacyHoles(project, feature)?.some((ring) => ring?.length >= 3));
+    legacyHoles(project, feature)?.some((ring) => ring?.length >= 3));
 
 /**
  * Promote every legacy polygon hole to a real inner way. Running this more
  * than once is a no-op after the first pass: the source holes are removed and
- * existing multipolygon relations are reused.
+ * existing multipolygon relations are reused. Existing relations are not
+ * rewritten here, so loading an older file keeps its authored way data.
  */
 export function migrateLegacyMultipolygonHoles(project) {
   let migrated = 0;
   for (const feature of [...(project?.features || [])]) {
-    if (feature?.geometry !== 'polygon' || !legacyHoles(project, feature)?.some((ring) => ring?.length >= 3)) continue;
+    if (!legacyHoles(project, feature)?.some((ring) => ring?.length >= 3)) continue;
+    if (!closedMember(feature)) continue;
     convertFeatureToMultipolygon(project, feature.id);
     migrated++;
   }
-  for (const relation of project?.relations || [])
-    if (relationTypeOf(relation) === 'multipolygon') normalizeMultipolygonDomain(project, relation);
+  migrateMultipolygonMemberGeometry(project);
   return migrated;
 }
 
@@ -392,23 +480,26 @@ export function migratePlanetAtlasMultipolygonHoles(project) {
   if (!atlas?.features || !atlas?.nodes) return 0;
   const originalIds = new Set(Object.keys(atlas.features));
   const features = Object.values(atlas.features);
-  if (!features.some((feature) => feature?.holes?.some((ring) => ring?.length >= 3))) return 0;
-  const nodes = Object.fromEntries(Object.entries(atlas.nodes).map(([id, point]) => [id, {
-    x: Array.isArray(point) ? point[0] : point.x,
-    y: Array.isArray(point) ? point[1] : point.y,
-  }]));
-  const migrated = migrateLegacyMultipolygonHoles({ nodes, features, relations: project.relations || [] });
-  for (const feature of features) {
-    if (originalIds.has(feature.id)) continue;
-    const points = feature.nodes.map((id) => atlas.nodes[id]).filter(Array.isArray);
-    if (!points.length) continue;
-    feature.geoBounds = {
-      west: Math.min(...points.map((point) => point[0])) / 1e8,
-      east: Math.max(...points.map((point) => point[0])) / 1e8,
-      south: Math.min(...points.map((point) => point[1])) / 1e8,
-      north: Math.max(...points.map((point) => point[1])) / 1e8,
-    };
-    atlas.features[feature.id] = feature;
+  let migrated = 0;
+  if (features.some((feature) => feature?.holes?.some((ring) => ring?.length >= 3))) {
+    const nodes = Object.fromEntries(Object.entries(atlas.nodes).map(([id, point]) => [id, {
+      x: Array.isArray(point) ? point[0] : point.x,
+      y: Array.isArray(point) ? point[1] : point.y,
+    }]));
+    migrated = migrateLegacyMultipolygonHoles({ nodes, features, relations: project.relations || [] });
+    for (const feature of features) {
+      if (originalIds.has(feature.id)) continue;
+      const points = feature.nodes.map((id) => atlas.nodes[id]).filter(Array.isArray);
+      if (!points.length) continue;
+      feature.geoBounds = {
+        west: Math.min(...points.map((point) => point[0])) / 1e8,
+        east: Math.max(...points.map((point) => point[0])) / 1e8,
+        south: Math.min(...points.map((point) => point[1])) / 1e8,
+        north: Math.max(...points.map((point) => point[1])) / 1e8,
+      };
+      atlas.features[feature.id] = feature;
+    }
   }
+  migrateMultipolygonMemberGeometry({ features, relations: project.relations || [] });
   return migrated;
 }

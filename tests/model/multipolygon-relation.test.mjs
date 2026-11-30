@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 
-import { createProject, addFeature } from '../../src/editor/model/model.js';
+import { createProject, addFeature, validateProject } from '../../src/editor/model/model.js';
+import { serializeProject } from '../../src/editor/model/layered-schema.js';
+import { deleteRelation, removeMembers } from '../../src/editor/relation/commands.js';
+import { copyObjects, pasteObjects } from '../../src/editor/geometry/object-edit.js';
 import { relationTypeOf } from '../../src/editor/model/relation-catalog.js';
 import { areaContains, areaRings } from '../../src/editor/geometry/area-rings.js';
 import {
@@ -191,7 +194,8 @@ test('appendInnerWay adds a real closed way as an inner ring', () => {
   const relation = convertFeatureToMultipolygon(project, lake.id);
   const way = appendInnerWay(project, relation.id, square(5, 5, 10));
   assert.equal(way.category, 'relation_part');
-  assert.equal(way.geometry, 'polygon');
+  assert.equal(way.geometry, 'line');
+  assert.equal(way.extensions.ring, true);
   assert.deepEqual(roles(relation), { [lake.id]: 'outer', [way.id]: 'inner' });
   appendInnerWay(project, relation.id, square(2, 2, 4));
   assert.equal(relation.members.filter((member) => member.role === 'inner').length, 2);
@@ -207,4 +211,146 @@ test('relationAreaFeature validates against the outer that contains the probe', 
   assert.deepEqual(areaA.nodes, outerA.nodes);
   assert.deepEqual(areaB.nodes, outerB.nodes);
   assert.equal(areaB.holes.length, 0);
+});
+
+test('multipolygon members survive save and load as ring lines', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  const relation = convertFeatureToMultipolygon(project, lake.id);
+  const inner = appendInnerWay(project, relation.id, square(5, 5, 10));
+  const loaded = validateProject(JSON.parse(serializeProject(project)));
+  const restored = loaded.relations.find((item) => item.id === relation.id);
+  assert.ok(restored, 'the multipolygon relation survives round-trip');
+  assert.deepEqual(
+    restored.members.map((member) => member.role),
+    ['outer', 'inner'],
+  );
+  const outer = loaded.features.find((feature) => feature.id === lake.id);
+  assert.equal(outer.geometry, 'line');
+  assert.equal(outer.extensions.ring, true);
+  assert.equal(loaded.features.find((feature) => feature.id === inner.id).extensions.ring, true);
+});
+
+test('deleting a multipolygon removes untyped members but keeps semantic lines', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  const relation = convertFeatureToMultipolygon(project, lake.id);
+  appendInnerWay(project, relation.id, square(5, 5, 10));
+  assert.equal(project.features.find((feature) => feature.id === lake.id).category, 'relation_part');
+  deleteRelation(project, relation.id);
+  assert.equal(project.relations.length, 0);
+  assert.equal(project.features.length, 0, 'untyped member geometry is removed with the relation');
+
+  const road = closed(project, 'custom_line', square(30, 0, 10), { name: '环路' });
+  const semantic = createMultipolygon(project, [road.id]);
+  deleteRelation(project, semantic.id);
+  assert.ok(project.features.some((feature) => feature.id === road.id), 'semantic lines stay in their own layer');
+});
+
+test('removing the last inner collapses a bare outer into a simple area', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  lake.name = '湖';
+  lake.properties = { notes: '保留' };
+  lake.style = { fill: '#123456' };
+  const relation = convertFeatureToMultipolygon(project, lake.id);
+  const inner = appendInnerWay(project, relation.id, square(5, 5, 5));
+  removeMembers(project, relation.id, [`way:${inner.id}`]);
+  assert.equal(project.relations.length, 0);
+  assert.equal(project.features.length, 1, 'the removed inner way is cleaned up');
+  const outer = project.features[0];
+  assert.equal(outer.id, lake.id);
+  assert.equal(outer.category, 'water');
+  assert.equal(outer.geometry, 'polygon');
+  assert.equal(outer.extensions?.ring, undefined);
+  assert.equal(outer.name, '湖');
+  assert.equal(outer.properties.notes, '保留');
+  assert.equal(outer.style.fill, '#123456');
+});
+
+test('a referenced single-outer relation is not collapsed', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  const relation = convertFeatureToMultipolygon(project, lake.id);
+  const inner = appendInnerWay(project, relation.id, square(5, 5, 5));
+  project.relations.push({
+    id: 'parent',
+    type: 'multipolygon',
+    tags: { type: 'multipolygon' },
+    members: [{ type: 'relation', ref: relation.id, role: 'outer' }],
+  });
+  removeMembers(project, relation.id, [`way:${inner.id}`]);
+  assert.ok(project.relations.some((item) => item.id === relation.id));
+  const outer = project.features.find((feature) => feature.id === lake.id);
+  assert.equal(outer.category, 'relation_part');
+  assert.equal(outer.geometry, 'line');
+  assert.equal(outer.extensions.ring, true);
+});
+
+test('a semantic outer keeps the single-outer relation', () => {
+  const project = createProject();
+  const line = closed(project, 'custom_line', square(0, 0, 20), { name: '环路' });
+  const relation = createMultipolygon(project, [line.id]);
+  const inner = appendInnerWay(project, relation.id, square(5, 5, 5));
+  removeMembers(project, relation.id, [`way:${inner.id}`]);
+  assert.ok(project.relations.some((item) => item.id === relation.id));
+  const outer = project.features.find((feature) => feature.id === line.id);
+  assert.equal(outer.category, 'custom_line');
+  assert.equal(outer.geometry, 'line');
+});
+
+test('copying a composite area copies every member and only its own relation', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  lake.name = '湖';
+  const relation = convertFeatureToMultipolygon(project, lake.id);
+  appendInnerWay(project, relation.id, square(5, 5, 5));
+  project.relations.push({
+    id: 'parent',
+    type: 'multipolygon',
+    tags: { type: 'multipolygon' },
+    members: [{ type: 'way', ref: lake.id, role: 'outer' }],
+  });
+  const clip = copyObjects(project, [lake.id]);
+  assert.equal(clip.features.length, 2);
+  assert.deepEqual(clip.relations.map((item) => item.id), [relation.id]);
+  assert.equal(clip.preserveLayers, true);
+  const inserted = pasteObjects(project, clip, { x: 100, y: 0 }, { target: 'water' });
+  const pasted = project.relations.find((item) => !['parent', relation.id].includes(item.id));
+  assert.ok(pasted, 'the copied relation is created');
+  assert.equal(pasted.category, 'water');
+  const pastedOuterId = pasted.members.find((member) => member.role === 'outer').ref;
+  const pastedOuter = inserted.find((feature) => feature.id === pastedOuterId);
+  assert.equal(pastedOuter.category, 'relation_part', 'member keeps its member layer');
+  const parent = project.relations.find((item) => item.id === 'parent');
+  assert.deepEqual(parent.members.map((member) => member.ref), [lake.id]);
+  assert.ok(!parent.members.some((member) => member.ref === pastedOuterId));
+  for (const member of pasted.members)
+    assert.deepEqual(
+      project.relations
+        .filter((item) => (item.members || []).some((entry) => entry.ref === member.ref))
+        .map((item) => item.id),
+      [pasted.id],
+      'the copied member only belongs to the copied relation',
+    );
+});
+
+test('copied semantic members keep their layer and attributes', () => {
+  const project = createProject();
+  const line = closed(project, 'custom_line', square(0, 0, 20), {
+    name: '环路',
+    properties: { foo: 'bar' },
+    tags: { barrier: 'fence' },
+  });
+  const relation = createMultipolygon(project, [line.id]);
+  appendInnerWay(project, relation.id, square(5, 5, 5));
+  const clip = copyObjects(project, [], { relationIds: [relation.id] });
+  const inserted = pasteObjects(project, clip, { x: 100, y: 0 }, { target: 'water' });
+  const copy = inserted.find((feature) => feature.category === 'custom_line');
+  assert.ok(copy, 'the semantic member is copied');
+  assert.equal(copy.name, '环路');
+  assert.equal(copy.properties.foo, 'bar');
+  assert.equal(copy.tags.barrier, 'fence');
+  const pasted = project.relations.find((item) => item.id !== relation.id);
+  assert.ok(pasted.members.some((member) => member.ref === copy.id));
 });

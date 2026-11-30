@@ -7,7 +7,7 @@ import {waterDragDependencies} from './editor/geometry/water-surfaces.js';
 import {administrativeProperties,installAdministrativeTool} from './editor/ui/administrative-tool.js';
 import { installRelationPanel } from './editor/ui/relation-panel.js';
 import { featureKind, relationTypeLabel, relationTypeColor } from './editor/model/entity-kind.js';
-import { hitMultipolygonMemberWay, hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup, relationMarkup } from './editor/render/relation.js';
+import { hitMultipolygonMemberWay, hitRelation, relationBounds, relationCandidatesAt, relationLayerMarkup, relationLocked, relationMarkup } from './editor/render/relation.js';
 import { selectionHighlightMarkup, registerSelectionHighlight } from './editor/render/selection-highlight.js';
 import { relationAreaCategory, relationTypeOf } from './editor/model/relation-catalog.js';
 import {
@@ -19,7 +19,7 @@ import {
 } from './editor/model/administrative-semantics.js';
 import { assemblyLayerMarkup } from './editor/render/assembly.js';
 import { addMembers, deleteRelation } from './editor/relation/commands.js';
-import { featureAsMember, isLegacyAdminRelation, memberId } from './editor/model/relation-model.js';
+import { featureAsMember, isLegacyAdminRelation, memberId, relationMembers } from './editor/model/relation-model.js';
 import { buildRelationIndex } from './editor/relation/index.js';
 import {
   createMultipolygon,
@@ -607,11 +607,18 @@ function roadCrossingContext(feature) {
 const selectedFeatures = () => selected.map(featureById).filter(Boolean);
 // Relation selection is a parallel set: features keep owning drag/edit gestures
 // while a relation is highlighted or inspected on its own.
-function selectRelationIds(ids) {
-  selectedRelations = [...new Set(ids || [])].filter((id) =>
+function selectRelationIds(ids, { additive = false } = {}) {
+  const list = [...new Set(ids || [])].filter((id) =>
     (project.relations || []).some((relation) => relation.id === id));
-  if (selectedRelations.length) {
-    selected = [];
+  if (additive) {
+    const next = new Set(selectedRelations);
+    for (const id of list) next.has(id) ? next.delete(id) : next.add(id);
+    selectedRelations = [...next];
+  } else {
+    selectedRelations = list;
+    if (selectedRelations.length) selected = [];
+  }
+  if (selectedRelations.length || additive) {
     referenceSelection = null;
     selectedSpan = null;
     markNodes(null, []);
@@ -621,15 +628,41 @@ function selectRelationIds(ids) {
   panels();
   relationUI?.refresh?.();
 }
-function selectFeatureIds(ids) {
-  selected = [...new Set(ids || [])].filter(featureById);
-  selectedRelations = [];
+function selectFeatureIds(ids, { additive = false } = {}) {
+  const list = [...new Set(ids || [])].filter(featureById);
+  if (additive) {
+    const next = new Set(selected);
+    for (const id of list) next.has(id) ? next.delete(id) : next.add(id);
+    selected = [...next];
+  } else {
+    selected = list;
+    selectedRelations = [];
+  }
   referenceSelection = null;
   selectedSpan = null;
   markNodes(null, []);
   setTool('select', true, { preserveSelection: true, deferRender: true });
   render();
   panels();
+}
+const selectionGeometryKinds = () => {
+  const kinds = new Set(selectedFeatures().map((feature) => feature.geometry).filter(Boolean));
+  if (selectedRelations.length) kinds.add('polygon');
+  return kinds;
+};
+const mixedGeometrySelection = () => selectionGeometryKinds().size > 1;
+function selectedMoveIds() {
+  const ids = new Set(selected);
+  for (const id of selectedRelations) {
+    const relation = (project.relations || []).find((item) => item.id === id);
+    if (!relation || relationTypeOf(relation) !== 'multipolygon' || relationLocked(project, relation)) continue;
+    for (const member of relationMembers(project, relation))
+      if (member.type === 'way') {
+        const feature = featureById(memberId(member));
+        if (feature && editable(feature)) ids.add(feature.id);
+      }
+  }
+  return [...ids];
 }
 function zoomToRelations(ids) {
   const boxes = (ids || [])
@@ -2083,7 +2116,10 @@ function renderFrame() {
     selectedRelations = selectedRelations.filter((id) =>
       (project.relations || []).some((relation) => relation.id === id));
   if (selectionBadge) selectionBadge.textContent =
-    referenceSelection ? '图片' : selectedRelations.length
+    referenceSelection ? '图片'
+      : selected.length && selectedRelations.length
+        ? selected.length + ' 个对象 + ' + selectedRelations.length + ' 个关系'
+      : selectedRelations.length
       ? selectedRelations.length + ' 个关系'
       : nodeSet.size && selected.includes(nodeOwner)
       ? nodeSet.size + ' 个节点'
@@ -2935,7 +2971,7 @@ function panels() {
   const categories=projectCategories(project);
   parkCanvasControls();
   document.body.classList.toggle('planet-workspace', isPlanet(project));
-  updateLayerBadge($('viewport'), category(active));
+  updateLayerBadge($('viewport'), category(active), { mixed: mixedGeometrySelection() });
   $('projectName').value = displayedProjectName();
   syncMapDimensions();
   const visibleObjectCount = isPlanet(project)
@@ -3052,7 +3088,10 @@ function panels() {
   }
   const selectionBadge = $('selectionBadge');
   if (selectionBadge) selectionBadge.textContent =
-    referenceSelection ? '图片' : selectedRelations.length
+    referenceSelection ? '图片'
+      : selected.length && selectedRelations.length
+        ? `${selected.length} 个对象 + ${selectedRelations.length} 个关系`
+      : selectedRelations.length
       ? `${selectedRelations.length} 个关系`
       : nodeSet.size && selected.includes(nodeOwner)
       ? nodeSet.size + ' 个节点'
@@ -3145,8 +3184,11 @@ function panels() {
     `<label class="name-generator-field">${f.category === 'custom_text' ? '文本内容' : isLabelFeature(f) ? '地名文字' : '名称'}<span class="name-generator-input-wrap"><input id="featureName" value="${esc(commonValue((feature) => feature.name))}" placeholder="${selectedFeatures.length > 1 ? '' : '未命名'}">${nameGeneratorButton}</span></label>`;
   const pointOnly = selectedFeatures.length > 0 && selectedFeatures.every((feature) => feature.geometry === 'point');
   const structureSensitive = structureAffectsRendering(project, selectedFeatures);
+  const layerChoices = orderedGroups(categories).flatMap(group => orderedLayers(project, group));
+  const memberLayer = f.category === 'relation_part' ? category('relation_part') : null;
+  if (memberLayer && !layerChoices.some(c => c.id === memberLayer.id)) layerChoices.push(memberLayer);
   $('properties').innerHTML =
-    `${nameFieldMarkup}<label>所属图层<select id="featureCategory">${sharedCategory === '' && selectedFeatures.length > 1 ? '<option value="__mixed__" selected></option>' : ''}${orderedGroups(categories).flatMap(group => orderedLayers(project, group))
+    `${nameFieldMarkup}<label>所属图层<select id="featureCategory">${sharedCategory === '' && selectedFeatures.length > 1 ? '<option value="__mixed__" selected></option>' : ''}${layerChoices
       .filter((c) => objectType(c) === objectType(category(f.category)) || (c.id === 'svg_path' && f.geometry === 'polygon') || (f.openPath && c.id === f.category))
       .map(
         (c) =>
@@ -3463,14 +3505,6 @@ function removeSelectedObjects() {
   selected = [];
 }
 
-function deleteSelectedRelations() {
-  if (!selectedRelations.length) return;
-  return edit(() => {
-    for (const id of selectedRelations) deleteRelation(project, id);
-    selectedRelations = [];
-  }, '删除关系');
-}
-
 // Drawn areas close implicitly (no duplicated last node), so a polygon without
 // `openPath` is a valid ring even when its first and last node differ. Closed
 // lines and imported areas repeat the first node instead.
@@ -3479,6 +3513,7 @@ const isClosedWay = (feature) => {
   const nodes = feature.nodes;
   if (!Array.isArray(nodes) || nodes.length < 3) return false;
   if (feature.geometry === 'polygon' && !feature.openPath) return true;
+  if (feature.geometry === 'line' && feature.extensions?.ring === true) return true;
   return nodes[0] === nodes.at(-1);
 };
 function selectedWayFeatures() {
@@ -3539,7 +3574,7 @@ function multipolygonContextItems() {
 }
 
 function deleteSelected() {
-  if (!selected.length) return deleteSelectedRelations();
+  if (!selected.length && !selectedRelations.length) return;
   if(rememberCustomAppearance(project, featureById(selected.at(-1))))snapshotCache=null;
   if (currentStructureSpan()) {
     const { featureId, spanId } = selectedSpan;
@@ -3549,10 +3584,19 @@ function deleteSelected() {
       selectedSpan = null;
     }, '删除桥隧区段');
   }
+  const deletingRelations = selectedRelations.length;
   edit(() => {
+    // Relations own their member lifecycle; delete them first, then remove only
+    // the explicitly selected features that still exist.
+    if (selectedRelations.length) {
+      for (const id of selectedRelations) deleteRelation(project, id);
+      selectedRelations = [];
+      const live = new Set((project.features || []).map((feature) => feature.id));
+      selected = selected.filter((id) => live.has(id));
+    }
     removeSelectedObjects();
     nodeSelection = null;
-  });
+  }, deletingRelations ? (selected.length ? '删除对象和关系' : '删除关系') : undefined);
 }
 function mergeSelected() {
   const picked = [...nodeSet];
@@ -4010,6 +4054,7 @@ async function nodeClipboardAction(action, inPlace = false) {
           : transferObjects(project, [pasteNodes(project, clip, offset)], target, { preserveAttributes: true });
         validateProject(project);
         selected = copies.map((f) => f.id);
+        selectedRelations = [];
         markNodes(null, []);
       });
       return;
@@ -4021,7 +4066,17 @@ async function nodeClipboardAction(action, inPlace = false) {
       notify('跨多个对象的节点目前只能批量删除，请一次选择一条线的节点后复制');
       return;
     }
-    const clip = nodes ? copyNodes(project, f, [...nodeSet]) : copyObjects(project, selected);
+    const copyRelationIds = selectedRelations.filter((id) => {
+      const relation = (project.relations || []).find((item) => item.id === id);
+      return relation?.type === 'multipolygon' || relation?.tags?.type === 'multipolygon';
+    });
+    if (!nodes && !selected.length && selectedRelations.length && !copyRelationIds.length) {
+      notify('目前只支持复合面关系复制');
+      return;
+    }
+    const clip = nodes
+      ? copyNodes(project, f, [...nodeSet])
+      : copyObjects(project, selected, { relationIds: copyRelationIds });
     if (action === 'x') {
       // Ctrl+X/Ctrl+V is the explicit escape hatch from an intelligent road.
       // The pasted result must be an ordinary path with no parent identity.
@@ -4917,8 +4972,9 @@ map.addEventListener('pointerdown', (e) => {
     }
   }
   const f = featureById(selected[0]);
+  const add = additiveSelectionActive(e) || touchTools.add;
   let target = hit(q, true, 'same-layer');
-  if (target) selectedRelations = [];
+  if (target && !add && !selected.includes(target.id)) selectedRelations = [];
   if (tool === 'select' && !target) {
     const ref = [...project.references].reverse().find(ref => referenceVisible(project, ref) &&
       !referenceLocked(project, ref) && referenceHit(ref, q, scale(), false));
@@ -4939,7 +4995,7 @@ map.addEventListener('pointerdown', (e) => {
     });
     if (memberTarget) {
       target = featureById(memberTarget.featureId);
-      selectedRelations = [];
+      if (!add && !selected.includes(target?.id)) selectedRelations = [];
     }
   }
   if (tool === 'select' && !target) {
@@ -4951,12 +5007,11 @@ map.addEventListener('pointerdown', (e) => {
     });
     if (relationTarget) {
       clickContext = null;
-      selectRelationIds([relationTarget.relationId]);
+      selectRelationIds([relationTarget.relationId], { additive: add });
       return;
     }
   }
   referenceSelection = null;
-  const add = additiveSelectionActive(e) || touchTools.add;
   clickContext = { wasSelected: !!target && selected.includes(target.id), targetId: target?.id, q, add };
   const insertingNode = e.ctrlKey || e.metaKey;
   const moveSelectedNodes = insertingNode && nodeSet.size > 1 &&
@@ -5112,7 +5167,7 @@ map.addEventListener('pointerdown', (e) => {
   if (!target.extensions?.svgSource) {
     drag = {
       type: 'objects',
-      ids: selected.includes(target.id) ? [...selected] : [target.id],
+      ids: selected.includes(target.id) ? selectedMoveIds() : [target.id],
       start: q,
       last: q,
       moved: false,
@@ -5661,6 +5716,7 @@ function endDrag() {
         y2: Math.max(...extent.map((q) => q.y)),
       };
       const scopeAnchor = featureById(d.targetId) || selected.map(featureById).find(Boolean);
+      if (!d.add) selectedRelations = [];
       const ids = selectWithinRegion(box, d.freeform ? d.points : boxRegion(box), scopeAnchor);
       selected = [...new Set([...(d.add ? d.before : []), ...ids])];
       selectedSpan = null;
@@ -7654,7 +7710,6 @@ function beginAdministrativeDrawing(place) {
   render();panels();
 }
 function selectWithinRegion(box, region, anchor, wholeCanvas = false) {
-  selectedRelations = [];
   const config = settings(project), layer = anchor?.category || active;
   const group = selectionGroup(anchor, layer), z = osmZoom(zoomLevels.layoutScale);
   const candidates = tileCache.querySource(project, revision, zoomLevels.layoutScale, box, visible)
@@ -7680,7 +7735,8 @@ function commandEnabled(action) {
     if (action === 'cancel') return tool === 'measure' || !!planetUI?.isPlacing();
   }
   const features = selectedFeatures(), paths = features.filter(f => ['line', 'polygon'].includes(f.geometry));
-  if (['copy', 'cut'].includes(action)) return features.length > 0;
+  if (action === 'copy') return features.length > 0 || selectedRelations.length > 0;
+  if (action === 'cut') return features.length > 0;
   if (['reverse', 'smooth', 'simplify', 'joinPaths', 'breakPaths'].includes(action)) return paths.length > 0;
   if (action === 'continue') return features.length === 1 && paths.length === 1 && !paths[0].extensions?.svgSource &&
     editable(paths[0]) && (paths[0].geometry === 'line' || paths[0].openPath);
@@ -9395,6 +9451,7 @@ advanced = installAdvanced({
     selected = ids;
     markNodes(null, []);
   },
+  selectRelations: (ids) => selectRelationIds(ids),
   mountRailwaySmoothing: (dialog, enabled) => railwayUI.mountSmooth(dialog, enabled),
   applyRailwaySmoothing: (simplify) => railwayUI.apply(simplify),
   preferencesChanged: () => { snapshotCache = null; dirty = true; },
