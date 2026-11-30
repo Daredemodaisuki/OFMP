@@ -1,7 +1,7 @@
 import { isTextFeature } from './catalog.js';
 import { nativeAssemblyRecords } from '../entities/native.js';
 import { isAreaRing } from '../geometry/stitch.js';
-import { propertyDisposition } from './properties.js';
+import { osmViewOf } from './properties.js';
 import { relationMembers } from './relation-model.js';
 import { relationAreaCategory, relationTypeOf } from './relation-catalog.js';
 import {
@@ -56,36 +56,7 @@ const renderEntry = (feature) => ({
   ...(feature.display !== undefined ? { display: clone(feature.display) } : {}),
 });
 
-const tagValue = (value) => (typeof value === 'string' ? value : String(value));
 const tagPresent = (value) => value != null && value !== '' && value !== 'no' && value !== 'false';
-
-/**
- * Split editor properties into their OSM tag view and the OFMP-only remainder,
- * then derive the OSM structure tags from level/structure.
- */
-function osmViewOf(feature) {
-  const tags = clone(feature.tags || {});
-  const domainProperties = {};
-  for (const [key, value] of Object.entries(feature.properties || {})) {
-    const disposition = propertyDisposition(feature.category, key, value);
-    if (disposition === 'tag' || disposition === 'fixed') tags[key] = tagValue(value);
-    else if (disposition === 'domain') domainProperties[key] = value;
-  }
-  const level = Number.isFinite(feature.level) ? feature.level : 0;
-  if (level === 0) delete tags.layer;
-  else tags.layer = String(level);
-  if (feature.structure === 'bridge' || feature.structure === 'elevated') {
-    tags.bridge = 'yes';
-    delete tags.tunnel;
-  } else if (feature.structure === 'tunnel') {
-    tags.tunnel = 'yes';
-    delete tags.bridge;
-  } else {
-    delete tags.bridge;
-    delete tags.tunnel;
-  }
-  return { tags, domainProperties };
-}
 
 const levelOfTags = (tags, fallback) => {
   const level = Number.parseInt(tags?.layer, 10);

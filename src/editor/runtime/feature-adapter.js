@@ -1,9 +1,8 @@
 import { isTextFeature } from '../model/catalog.js';
-import { ensureProperties, propertyDisposition } from '../model/properties.js';
+import { ensureProperties, osmViewOf } from '../model/properties.js';
 import { ofmpRef, osmRef, parseRef } from '../entities/ref.js';
 import { entityRecord, listRefs, removeEntity } from './layered-runtime.js';
 
-const tagValue = (value) => (typeof value === 'string' ? value : String(value));
 const tagPresent = (value) => value != null && value !== '' && value !== 'no' && value !== 'false';
 const EMPTY_HOLES = [];
 
@@ -433,30 +432,6 @@ export function invalidateFeatures(project) {
   if (Object.hasOwn(project, '__features')) delete project.__features;
 }
 
-function osmTagsOf(record) {
-  const tags = { ...(record.tags || {}) };
-  const domainProperties = {};
-  for (const [key, value] of Object.entries(record.properties || {})) {
-    const disposition = propertyDisposition(record.category, key, value);
-    if (disposition === 'tag' || disposition === 'fixed') tags[key] = tagValue(value);
-    else if (disposition === 'domain') domainProperties[key] = value;
-  }
-  const level = Number.isFinite(record.level) ? record.level : 0;
-  if (level === 0) delete tags.layer;
-  else tags.layer = String(level);
-  if (record.structure === 'bridge' || record.structure === 'elevated') {
-    tags.bridge = 'yes';
-    delete tags.tunnel;
-  } else if (record.structure === 'tunnel') {
-    tags.tunnel = 'yes';
-    delete tags.bridge;
-  } else {
-    delete tags.bridge;
-    delete tags.tunnel;
-  }
-  return { tags, domainProperties };
-}
-
 /**
  * Write a flat feature record (from tools, clipboard or import) into the three
  * runtime layers and return its bound handle.
@@ -465,7 +440,7 @@ export function adoptFeature(project, record, { invalidate = true, siblings = nu
   const id = record.id;
   if (!id) throw Error('新要素缺少 id');
   const geometry = record.geometry || 'line';
-  const { tags, domainProperties } = osmTagsOf(record);
+  const { tags, domainProperties } = osmViewOf(record);
   const extraFields = extraOf(record);
   const extraEntry = hasKeys(extraFields) ? { extra: structuredClone(extraFields) } : {};
   const structureEntry =

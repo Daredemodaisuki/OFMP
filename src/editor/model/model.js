@@ -247,23 +247,25 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
         migrateGeometryPaintClass(feature.style, feature.styleRanges);
     }
   // `building=*` is a layer identity, never an editable object property.
-  // Migrate old generic-building records before validation/ensureProperties so
-  // opening a legacy map cannot expose the retired field again.
-  const buildingLayers = new Map();
-  for (const c of BASE_CATEGORIES) {
-    // `building=yes` is also present on aeroway terminals. It must remain the
-    // generic building layer unless the feature has the aeroway tag too.
-    if (c.group !== '建筑' || c.geometry !== 'polygon' || !c.osm?.building || c.osm.aeroway) continue;
-    if (!buildingLayers.has(c.osm.building)) buildingLayers.set(c.osm.building, c.id);
-  }
-  for (const f of p.features) {
-    if (!(f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category)))) continue;
-    const value = f.tags?.building || f.properties?.building;
-    const target = f.tags?.aeroway === 'terminal' ? 'airport_terminal' : buildingLayers.get(value);
-    if (target && target !== 'building') f.category = target;
-    f.tags ??= {};
-    if (value) f.tags.building = value;
-    if (f.properties) delete f.properties.building;
+  // Only legacy flat maps need tag-based inference: a layered v6 file stores an
+  // authoritative domain category, so old tags must never override it.
+  if (p.schemaVersion < FILE_SCHEMA_VERSION) {
+    const buildingLayers = new Map();
+    for (const c of BASE_CATEGORIES) {
+      // `building=yes` is also present on aeroway terminals. It must remain the
+      // generic building layer unless the feature has the aeroway tag too.
+      if (c.group !== '建筑' || c.geometry !== 'polygon' || !c.osm?.building || c.osm.aeroway) continue;
+      if (!buildingLayers.has(c.osm.building)) buildingLayers.set(c.osm.building, c.id);
+    }
+    for (const f of p.features) {
+      if (!(f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category)))) continue;
+      const value = f.tags?.building || f.properties?.building;
+      const target = f.tags?.aeroway === 'terminal' ? 'airport_terminal' : buildingLayers.get(value);
+      if (target && target !== 'building') f.category = target;
+      f.tags ??= {};
+      if (value) f.tags.building = value;
+      if (f.properties) delete f.properties.building;
+    }
   }
   migratePlaceCatalog(p);
   migratePlaceTextColors(p);

@@ -14,6 +14,8 @@ const { nativeEntities } = await import('../../src/editor/entities/native.js');
 const { createRoadAssembly, detachRoadAssembly } = await import(
   '../../src/editor/domain/assemblies.js'
 );
+const { setProperty } = await import('../../src/editor/model/properties.js');
+const { transferObjects } = await import('../../src/editor/geometry/object-edit.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -365,8 +367,104 @@ test('OSM properties go to tags while editor-only properties stay in the domain'
   assert.equal(restored.properties['custom:flag'], '1');
 });
 
-test('level and structure persist as OSM layer and bridge/tunnel tags', () => {
+test('a property left by another layer never returns as an OSM tag', () => {
   const project = createProject();
+  const terminal = addFeature(project, 'airport_terminal', points([0, 0], [10, 0], [10, 10], [0, 10]));
+  transferObjects(project, [terminal], 'building');
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.osm.ways[terminal.id].tags.aeroway, undefined);
+  assert.equal(
+    data.domain.osmMeta[`osm:way:${terminal.id}`].domainProperties.aeroway,
+    'terminal',
+  );
+
+  const reopened = validateProject(data);
+  assert.equal(reopened.features.find((feature) => feature.id === terminal.id).category, 'building');
+});
+
+test('legacy flat files with stale layer properties keep the saved layer', () => {
+  const legacy = {
+    format: 'ofmp',
+    schemaVersion: 5,
+    id: 'legacy',
+    name: '旧档',
+    coordinateSystem: { type: 'local', unit: 'm' },
+    extent: { width: 1000, height: 1000 },
+    nodes: {
+      n1: { x: 0, y: 0 },
+      n2: { x: 10, y: 0 },
+      n3: { x: 10, y: 10 },
+      n4: { x: 0, y: 10 },
+    },
+    features: [
+      {
+        id: 'f1',
+        category: 'building',
+        geometry: 'polygon',
+        nodes: ['n1', 'n2', 'n3', 'n4'],
+        name: '',
+        level: 0,
+        structure: 'ground',
+        tags: { building: 'yes' },
+        properties: { aeroway: 'terminal', building: 'yes' },
+        style: {},
+      },
+    ],
+    references: [],
+    relations: [],
+    styles: {},
+    defaults: {},
+    extensions: {},
+  };
+
+  const opened = validateProject(legacy);
+  const feature = opened.features.find((item) => item.id === 'f1');
+  assert.equal(feature.category, 'building');
+  assert.equal(feature.tags.aeroway, undefined);
+
+  const saved = JSON.parse(serializeProject(opened));
+  assert.equal(saved.entities.osm.ways.f1.tags.aeroway, undefined);
+  assert.equal(saved.domain.osmMeta['osm:way:f1'].domainProperties.aeroway, 'terminal');
+  assert.equal(
+    validateProject(saved).features.find((item) => item.id === 'f1').category,
+    'building',
+  );
+});
+
+test('a layered file keeps its saved layer even when old tags disagree', () => {
+  const project = createProject();
+  const building = addFeature(project, 'building', points([0, 0], [10, 0], [10, 10], [0, 10]));
+  const data = JSON.parse(serializeProject(project));
+  // Simulate a save written before the fix: the way carries a stale aeroway tag.
+  data.entities.osm.ways[building.id].tags.aeroway = 'terminal';
+
+  const reopened = validateProject(data);
+  assert.equal(reopened.features.find((feature) => feature.id === building.id).category, 'building');
+});
+
+test('setting a field back to its default removes the stale OSM tag', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]), {
+    tags: { highway: 'residential', oneway: 'yes' },
+  });
+  setProperty(road, 'oneway', 'no');
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.osm.ways[road.id].tags.oneway, undefined);
+});
+
+test('opening does not rewrite an imported tag that equals the field default', () => {
+  const project = createProject();
+  const road = addFeature(project, 'street', points([0, 0], [100, 0]), {
+    tags: { highway: 'residential', surface: 'asphalt' },
+  });
+
+  const data = JSON.parse(serializeProject(project));
+  assert.equal(data.entities.osm.ways[road.id].tags.surface, 'asphalt');
+});
+
+test('level and structure persist as OSM layer and bridge/tunnel tags', () => {  const project = createProject();
   const bridge = addFeature(project, 'street', points([0, 0], [100, 0]));
   bridge.level = 1;
   bridge.structure = 'bridge';

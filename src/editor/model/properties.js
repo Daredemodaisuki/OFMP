@@ -314,19 +314,60 @@ const OSM_PROPERTY_KEYS = new Set([
 for (const layer of BASE_CATEGORIES)
   for (const key of Object.keys(layer.osm || {})) OSM_PROPERTY_KEYS.add(key);
 export const isOsmPropertyKey = (key) => OSM_PROPERTY_KEYS.has(key);
+const tagValue = (value) => (typeof value === 'string' ? value : String(value));
 /**
- * Decide how a runtime property is persisted:
- * - fixed: category identity, always written to OSM tags;
- * - tag: a non-default OSM-mappable value, written to tags;
- * - default: equal to the field default, recreated by ensureProperties;
- * - domain: editor-only value, kept in domainProperties.
+ * Build the persisted OSM view of a feature record.
+ *
+ * `tags` is the only authority for OSM semantics. `properties` is a typed view:
+ * only fields declared by the current category may add, update or remove a tag.
+ * Values left behind by another layer stay in `domainProperties`, so switching
+ * layers can never project them back into OSM tags.
+ *
+ * A field at its default value means "tag omitted", but an existing tag whose
+ * value already equals the field value is kept, so imported data is not
+ * rewritten by merely opening a file.
  */
-export function propertyDisposition(category, key, value) {
-  if (value === '' || value == null) return 'domain';
-  if (key in categorySemantics(category)) return 'fixed';
-  if (!isOsmPropertyKey(key)) return 'domain';
-  const field = allPropertyFields(category).find((item) => item.key === key);
-  return field && String(field.defaultValue) === String(value) ? 'default' : 'tag';
+export function osmViewOf(record) {
+  const tags = { ...(record.tags || {}) };
+  const domainProperties = {};
+  const fixed = categorySemantics(record.category);
+  const fields = new Map(
+    allPropertyFields(record.category)
+      .filter((field) => !(field.key in fixed))
+      .map((field) => [field.key, field]),
+  );
+  for (const [key, value] of Object.entries(record.properties || {})) {
+    const field = fields.get(key);
+    if (!field || !isOsmPropertyKey(key)) {
+      if (!(key in fixed)) domainProperties[key] = value;
+      continue;
+    }
+    const sameAsDefault =
+      value === field.defaultValue || String(value) === String(field.defaultValue);
+    const omitted = value === '' || value == null || sameAsDefault;
+    if (!omitted) tags[key] = tagValue(value);
+    else {
+      if (key in tags && String(tags[key]) !== String(value)) delete tags[key];
+      // An explicit clear is authoring state, not a tag, and must survive a
+      // reload instead of being replaced by the field default.
+      if (!sameAsDefault) domainProperties[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(fixed)) tags[key] = tagValue(value);
+  const level = Number.isFinite(record.level) ? record.level : 0;
+  if (level === 0) delete tags.layer;
+  else tags.layer = String(level);
+  if (record.structure === 'bridge' || record.structure === 'elevated') {
+    tags.bridge = 'yes';
+    delete tags.tunnel;
+  } else if (record.structure === 'tunnel') {
+    tags.tunnel = 'yes';
+    delete tags.bridge;
+  } else {
+    delete tags.bridge;
+    delete tags.tunnel;
+  }
+  return { tags, domainProperties };
 }
 export function categorySemantics(id) {
   const fixed = { ...builtInSemantics.get(id) };
