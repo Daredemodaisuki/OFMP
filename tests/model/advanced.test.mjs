@@ -184,12 +184,13 @@ test('xor preserves each input face layer instead of assigning both pieces to th
   assert.deepEqual(new Set(copies.map((feature) => feature.category)), new Set(['water', 'park']));
   assert.ok(!p.features.some((feature) => feature.id === a.id && feature !== copies.find((item) => item.id === a.id)));
 });
-test('a hole cannot touch or cut outside the outer boundary', () => {
+test('a drawn ring becomes a hole or a disconnected outer without crossing boundaries', () => {
   const p = createProject(),
     f = addFeature(p, 'water', rect(0, 0, 100, 100));
-  assert.equal(holePreview(p, f, rect(20, 20, 10, 10))[0].length, 2);
+  assert.doesNotThrow(() => holePreview(p, f, rect(20, 20, 10, 10)));
   assert.throws(() => holePreview(p, f, rect(-10, 0, 50, 50)));
-  assert.throws(() => holePreview(p, f, rect(200, 200, 10, 10)));
+  assert.throws(() => holePreview(p, f, rect(0, 0, 10, 10)));
+  assert.doesNotThrow(() => holePreview(p, f, rect(200, 200, 10, 10)));
 });
 test('disconnected results inherit metadata, while keeping originals is non-destructive', () => {
   const p = createProject(),

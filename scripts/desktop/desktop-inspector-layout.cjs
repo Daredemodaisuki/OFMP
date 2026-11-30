@@ -86,18 +86,16 @@ app.on('browser-window-created', (_, win) =>
         await wait();
         const state = await tabState();
         assert.equal(state.active, state.keys[0], JSON.stringify(state));
-        assert.ok(!['object', 'layer'].includes(state.active), JSON.stringify(state));
       });
-      await test('height-syncs-between-layer-and-attribute-pages', async () => {
+      await test('height-and-structure-live-on-the-layer-page', async () => {
         await load('street', true);
-        const forward = await run(
-          `(async()=>{const mirror=document.querySelector('#properties > .property-tab-pane[data-tab="layer"] .render-settings input[type=number]');mirror.value='3';mirror.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,50));const v=document.querySelector('#featureLevel')?.value;if(v==='3')return v;}return document.querySelector('#featureLevel')?.value??'missing'})()`,
+        const state = await run(
+          `(()=>{const layer=document.querySelector('#properties > .property-tab-pane[data-tab="layer"]');const object=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');return{level:!!layer?.querySelector('#featureLevel'),structure:!!layer?.querySelector('#structure'),objectLevel:!!object?.querySelector('#featureLevel'),settings:layer?.querySelector('.render-settings summary')?.textContent}})()`,
         );
-        assert.equal(forward, '3');
-        const backward = await run(
-          `(async()=>{const source=document.querySelector('#featureLevel');source.value='2';source.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,50));const v=document.querySelector('#properties > .property-tab-pane[data-tab="layer"] .render-settings input[type=number]')?.value;if(v==='2')return v;}return document.querySelector('#properties > .property-tab-pane[data-tab="layer"] .render-settings input[type=number]')?.value??'missing'})()`,
+        assert.ok(
+          state.level && state.structure && !state.objectLevel && state.settings === '高度与结构',
+          JSON.stringify(state),
         );
-        assert.equal(backward, '2');
       });
 
       await load('street', false);
@@ -107,10 +105,29 @@ app.on('browser-window-created', (_, win) =>
         );
         assert.ok(state.exists && state.rows === 0 && state.add === '添加到关系…', JSON.stringify(state));
       });
+      await load('rail', false);
+      await test('rail-structure-sections-live-on-object-page', async () => {
+        const state = await run(
+          `(()=>{const pane=n=>document.querySelector('#properties > .property-tab-pane[data-tab="'+n+'"]');return{object:!!pane('object')?.querySelector('.object-structure-controls'),layer:!!pane('layer')?.querySelector('.object-structure-controls'),summary:pane('object')?.querySelector('.object-structure-controls summary')?.textContent}})()`,
+        );
+        assert.ok(state.object && !state.layer, JSON.stringify(state));
+        assert.equal(state.summary, '桥隧区段', JSON.stringify(state));
+      });
+      await load('street', false);
+      await test('road-structure-sections-live-on-road-page', async () => {
+        const state = await run(
+          `(()=>{const pane=n=>document.querySelector('#properties > .property-tab-pane[data-tab="'+n+'"]');return{road:!!pane('road')?.querySelector('.object-structure-controls'),object:!!pane('object')?.querySelector('.object-structure-controls'),layer:!!pane('layer')?.querySelector('.object-structure-controls')}})()`,
+        );
+        assert.ok(state.road && !state.object && !state.layer, JSON.stringify(state));
+      });
       await load('primary', false);
-      await test('smart-road-uses-smart-relation-pill', async () => {
-        const state = await tabState();
-        assert.equal(state.badge, '智能关系', JSON.stringify(state));
+      await test('smart-road-uses-assembly-pill-without-layer-switch', async () => {
+        const state = await run(
+          `(()=>({badge:document.querySelector('#properties .property-tab-badge')?.textContent,layer:!!document.querySelector('#featureCategory'),sideRange:!!document.querySelector('#properties .side-range-controls')}))()`,
+        );
+        assert.equal(state.badge, '装配体', JSON.stringify(state));
+        assert.equal(state.layer, false, JSON.stringify(state));
+        assert.equal(state.sideRange, true, JSON.stringify(state));
       });
       await test('smart-part-uses-geometry-pill-with-smart-parent-row', async () => {
         await run(
@@ -122,8 +139,60 @@ app.on('browser-window-created', (_, win) =>
         );
         assert.equal(state.badge, '线', JSON.stringify(state));
         assert.ok(
-          state.pill === '智能关系' && state.color === '#0ca678' && state.name.includes('智能主路'),
+          state.pill === '装配体' && state.color === '#0ca678' && state.name.includes('智能主路'),
           JSON.stringify(state),
+        );
+      });
+      await load('street', false);
+      await test('object-page-switches-between-semantic-and-tag-list', async () => {
+        const state = await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');const card=p?.querySelector(':scope > .inspector-card');return{view:p?.querySelector('.semantic-properties')?.dataset.tagView,fields:!!p?.querySelector('.semantic-fields'),list:!!p?.querySelector('.tag-list'),semanticKeys:[...p?.querySelectorAll('.semantic-fields [data-property]')||[]].map(i=>i.dataset.property),locked:p?.querySelector('.tag-row.tag-locked input')?.value,group:card?.querySelector(':scope > summary')?.textContent,operationsInside:!!card?.querySelector('.object-operations'),operationsOutside:!!p?.querySelector('.object-operations'),sideRange:!!document.querySelector('#properties .side-range-controls')}})()`,
+        );
+        assert.equal(state.view, 'semantic', JSON.stringify(state));
+        assert.ok(state.fields && state.list, JSON.stringify(state));
+        assert.ok(state.semanticKeys.includes('structure') && state.semanticKeys.includes('level'), JSON.stringify(state));
+        assert.equal(state.locked, 'highway', JSON.stringify(state));
+        assert.equal(state.group, '属性', JSON.stringify(state));
+        assert.ok(!state.operationsInside && state.operationsOutside, JSON.stringify(state));
+        assert.equal(state.sideRange, false, JSON.stringify(state));
+        await run(
+          `(()=>{document.querySelector('#properties .tag-view-switch [data-tag-view="list"]').click()})()`,
+        );
+        await wait();
+        const after = await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');return{fields:p.querySelector('.semantic-fields').hidden,list:p.querySelector('.tag-list-panel').hidden,rows:[...p.querySelectorAll('.tag-row:not(.tag-locked)')].map(row=>({key:row.querySelector('[data-tag-key]')?.value,value:row.querySelector('[data-tag-value]')?.value}))}})()`,
+        );
+        assert.ok(after.fields && !after.list, JSON.stringify(after));
+        assert.ok(
+          after.rows.some((row) => row.key === 'maxspeed' && row.value === ''),
+          JSON.stringify(after.rows),
+        );
+        assert.ok(
+          ['layer', 'bridge', 'tunnel'].every((key) => after.rows.some((row) => row.key === key)),
+          JSON.stringify(after.rows),
+        );
+      });
+      await test('platform-member-shows-assembly-parent-and-members', async () => {
+        await run(
+          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const p=createProject();p.extent={width:1000,height:800};const rail=addFeature(p,'rail',[{x:100,y:300},{x:900,y:300}],{name:'站台轨道'});const platform=addFeature(p,'platform_area',[{x:300,y:250},{x:700,y:250},{x:700,y:350},{x:300,y:350}],{name:'一号站台'});platform.extensions={...(platform.extensions||{}),railwayPlatform:{tracks:[rail.id]}};window.__assemblyIds={rail:rail.id,platform:platform.id};await __ofmpLoadProjectForTest(p);await __ofmpSelectFeatureForTest(rail.id)})()`,
+        );
+        await wait();
+        const parent = await run(
+          `(()=>{const row=document.querySelector('#properties .object-parents .object-parent-list li');return{pill:row?.querySelector('.relation-row-pill')?.textContent,name:row?.querySelector('.object-parent-name')?.textContent}})()`,
+        );
+        assert.ok(
+          parent.pill === '装配体' && parent.name.includes('一号站台'),
+          JSON.stringify(parent),
+        );
+        await run(`window.__ofmpSelectFeatureForTest(window.__assemblyIds.platform)`);
+        await wait();
+        const members = await run(
+          `(()=>{const s=document.querySelector('#properties .object-members');const row=s?.querySelector('.object-member-list li');return{summary:s?.querySelector('summary')?.textContent,pill:row?.querySelector('.relation-row-pill')?.textContent,name:row?.querySelector('.object-member-name')?.textContent,jump:row?.querySelector('button')?.textContent}})()`,
+        );
+        assert.ok(
+          members.summary === '成员（1）' && members.pill === '线' &&
+            members.name.includes('站台轨道') && members.jump === '>',
+          JSON.stringify(members),
         );
       });
       await test('administrative-place-finds-parent-without-label-member', async () => {
@@ -160,27 +229,77 @@ app.on('browser-window-created', (_, win) =>
       await wait();
       await test('relation-panel-uses-tabs-without-extra-head-badge', async () => {
         const state = await run(
-          `(()=>({labels:[...document.querySelectorAll('#properties > .property-tabs > button[data-tab]')].map(b=>b.textContent),badge:document.querySelector('#properties .property-tab-badge')?.textContent,head:!!document.querySelector('#properties .relation-inspector-head'),actions:document.querySelector('#properties .relation-actions summary')?.textContent,edit:!!document.querySelector('#properties [data-inspector-edit]'),members:document.querySelector('#properties .relation-member-section summary')?.textContent}))()`,
+          `(()=>({labels:[...document.querySelectorAll('#properties > .property-tabs > button[data-tab]')].map(b=>b.textContent),badge:document.querySelector('#properties .property-tab-badge')?.textContent,head:!!document.querySelector('#properties .relation-inspector-head'),actions:document.querySelector('#properties .relation-actions summary')?.textContent,edit:!!document.querySelector('#properties [data-inspector-edit]'),actionLabels:[...document.querySelectorAll('#properties .relation-inspector-actions button')].map(b=>b.textContent),members:document.querySelector('#properties .relation-member-section summary')?.textContent}))()`,
         );
-        assert.equal(state.labels[0], '水系', JSON.stringify(state));
+        assert.equal(state.labels[0], '对象', JSON.stringify(state));
         assert.equal(state.badge, '复合面', JSON.stringify(state));
         assert.ok(!state.head, JSON.stringify(state));
         assert.ok(state.actions === '操作' && state.edit, JSON.stringify(state));
+        assert.deepEqual(
+          state.actionLabels,
+          ['绘制孔洞/不相连区', '编辑关系…', '选择成员', '缩放到关系', '删除关系'],
+          JSON.stringify(state),
+        );
         assert.ok(state.members.startsWith('成员（1'), JSON.stringify(state));
+      });
+      await test('relation-sections-follow-member-parent-validation-order', async () => {
+        const state = await run(
+          `(()=>{const pane=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');const member=pane?.querySelector('.relation-member-section');const parent=pane?.querySelector('.relation-parents-section');const validation=pane?.querySelector('.relation-validation-section');return{memberBeforeParent:!!(member&&parent&&(member.compareDocumentPosition(parent)&Node.DOCUMENT_POSITION_FOLLOWING)),parentSummary:parent?.querySelector('summary')?.textContent,addParent:!!pane?.querySelector('[data-inspector-add-parent]'),validationTag:validation?.tagName,validationSummary:validation?.querySelector('summary')?.textContent}})()`,
+        );
+        assert.ok(state.memberBeforeParent, JSON.stringify(state));
+        assert.equal(state.parentSummary, '父对象', JSON.stringify(state));
+        assert.ok(state.addParent, JSON.stringify(state));
+        assert.equal(state.validationTag, 'DETAILS', JSON.stringify(state));
+        assert.ok(state.validationSummary.startsWith('校验'), JSON.stringify(state));
+      });
+      await test('relation-object-page-has-semantic-and-tag-views', async () => {
+        const state = await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');const tag=p?.querySelector('.semantic-properties');const locked=[...p?.querySelectorAll('.tag-row.tag-locked input[data-tag-key]')||[]].map(i=>i.value);return{view:tag?.dataset.tagView,switch:[...p?.querySelectorAll('.tag-view-switch button')||[]].map(b=>b.textContent),fields:!!p?.querySelector('.semantic-fields'),locked}})()`,
+        );
+        assert.equal(state.view, 'semantic', JSON.stringify(state));
+        assert.deepEqual(state.switch, ['语义', '标签'], JSON.stringify(state));
+        assert.ok(state.fields && state.locked[0] === 'type', JSON.stringify(state));
+        await run(
+          `(()=>{document.querySelector('#properties .tag-view-switch [data-tag-view="list"]').click()})()`,
+        );
+        await wait();
+        const after = await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');return{fields:p.querySelector('.semantic-fields').hidden,list:p.querySelector('.tag-list-panel').hidden,rows:[...p.querySelectorAll('.tag-row:not(.tag-locked)')].map(row=>({key:row.querySelector('[data-tag-key]')?.value,value:row.querySelector('[data-tag-value]')?.value}))}})()`,
+        );
+        assert.ok(after.fields && !after.list, JSON.stringify(after));
+        assert.ok(
+          after.rows.some((row) => row.key === 'intermittent' && row.value === ''),
+          JSON.stringify(after.rows),
+        );
+      });
+      await test('composite-face-switches-area-layer', async () => {
+        const before = await run(
+          `(()=>document.querySelector('#properties [data-relation-area]')?.value)()`,
+        );
+        assert.equal(before, 'water');
+        await run(
+          `(()=>{const s=document.querySelector('#properties [data-relation-area]');s.value='reservoir';s.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+        );
+        await wait();
+        const after = await run(
+          `(()=>{const s=document.querySelector('#properties [data-relation-area]');return{value:s?.value,locked:[...document.querySelectorAll('#properties .tag-row.tag-locked input[data-tag-key]')].map(i=>i.value)}})()`,
+        );
+        assert.equal(after.value, 'reservoir', JSON.stringify(after));
+        assert.ok(after.locked.includes('water') && after.locked[0] === 'type', JSON.stringify(after));
       });
       await test('relation-member-rows-are-pilled-lists-with-jumps', async () => {
         const state = await run(
           `(()=>{const row=document.querySelector('#properties .relation-member-list li');const pill=row?.querySelector('.relation-row-pill');return{pill:pill?.textContent,color:pill?.style.getPropertyValue('--relation-color'),background:pill?getComputedStyle(pill).backgroundColor:null,jump:row?.querySelector('button')?.textContent}})()`,
         );
-        assert.equal(state.pill, '面', JSON.stringify(state));
-        assert.equal(state.color, '#7048e8', JSON.stringify(state));
+        assert.equal(state.pill, '线', JSON.stringify(state));
+        assert.equal(state.color, '#1c7ed6', JSON.stringify(state));
         assert.ok(['transparent', 'rgba(0, 0, 0, 0)'].includes(state.background), JSON.stringify(state));
         assert.equal(state.jump, '>', JSON.stringify(state));
         await run(`(()=>{document.querySelector('#properties .relation-member-list button').click()})()`);
         await wait();
         const after = await tabState();
-        assert.equal(after.badge, '面', JSON.stringify(after));
-        assert.equal(after.labels[0], '水系', JSON.stringify(after));
+        assert.equal(after.badge, '线', JSON.stringify(after));
+        assert.equal(after.labels[0], '对象', JSON.stringify(after));
       });
       await wait();
       await run(`window.__ofmpSelectRelationForTest(window.__auditRelations.child)`);
@@ -196,7 +315,7 @@ app.on('browser-window-created', (_, win) =>
           `(()=>{const s=document.querySelector('#properties .relation-parents-section');const row=s?.querySelector('.relation-parent-list li');return{summary:s?.querySelector('summary')?.textContent,pill:row?.querySelector('.relation-row-pill')?.textContent,color:row?.querySelector('.relation-row-pill')?.style.getPropertyValue('--relation-color'),name:row?.querySelector('.relation-member-name')?.textContent,jump:row?.querySelector('button')?.textContent}})()`,
         );
         assert.ok(
-          state.summary === '父关系' && state.pill === '线路' && state.color === '#d9480f' &&
+          state.summary === '父对象' && state.pill === '线路' && state.color === '#d9480f' &&
             state.name === '父线路' && state.jump === '>',
           JSON.stringify(state),
         );

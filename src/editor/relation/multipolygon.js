@@ -438,9 +438,9 @@ function ringWay(project, nodeIds, id = uid()) {
   return way;
 }
 
-/** Append a drawn ring to a relation as a real inner way. */
-export function appendInnerWay(project, relationId, points) {
-  if (!Array.isArray(points) || points.length < 3) throw Error('孔洞至少需要三个节点');
+/** Append a drawn ring; updateMultipolygon assigns inner/outer by containment. */
+export function appendRingWay(project, relationId, points) {
+  if (!Array.isArray(points) || points.length < 3) throw Error('边界至少需要三个节点');
   const nodes = points.map((point) => {
     if (point.id && project.nodes?.[point.id]) return point.id;
     const id = uid();
@@ -451,6 +451,9 @@ export function appendInnerWay(project, relationId, points) {
   updateMultipolygon(project, relationId, [way.id]);
   return way;
 }
+
+/** Backwards-compatible name for callers that only draw holes. */
+export const appendInnerWay = appendRingWay;
 
 export const hasLegacyMultipolygonHoles = (project) =>
   (project?.features || []).some((feature) =>

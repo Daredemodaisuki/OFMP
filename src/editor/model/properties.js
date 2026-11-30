@@ -349,7 +349,7 @@ export function ensureProperties(f) {
   // business defaults on the internal member layer.
   if (f.category === 'relation_part') {
     f.properties = {};
-    return;
+    return f;
   }
   // Each railway path represents one alignment. Legacy road controls and
   // aggregate track counts must not survive as hidden railway properties.

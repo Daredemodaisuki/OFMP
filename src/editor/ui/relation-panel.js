@@ -1,6 +1,9 @@
 import { esc } from '../render/render.js';
 import { showFloatingDialog } from './floating-dialog.js';
-import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
+import { showMenu } from './menus.js';
+import { RELATION_ROLES, relationAreaCategory, relationTypeOf } from '../model/relation-catalog.js';
+import { categorySemantics, propertyFields } from '../model/properties.js';
+import { renderTagEditor } from './tag-editor.js';
 import {
   featureAsMember,
   isLegacyAdminRelation,
@@ -18,6 +21,9 @@ import {
   reverseMembers,
   setRelationTags,
 } from '../relation/commands.js';
+import { projectCategories } from '../model/model.js';
+import { orderedGroups, groupName } from './layer-groups.js';
+import { orderedLayers } from './layer-picker.js';
 import { createEntityIndex } from '../entities/index.js';
 import { buildRelationIndex, relationCycles } from '../relation/index.js';
 import { orderMembersByConnectivity, setRestrictionSlots } from '../relation/tools.js';
@@ -39,6 +45,42 @@ const CREATE_TYPES = [
 const typeLabel = relationTypeLabel;
 const shortId = (id) => String(id || '').slice(0, 8);
 const featureOf = (project, id) => (project?.features || []).find((feature) => feature.id === id) || null;
+
+/** All descendants of a relation, used to keep "add to relation" acyclic. */
+function descendantRelations(index, id, found = new Set()) {
+  for (const child of index.childrenOf(id)) {
+    if (found.has(child)) continue;
+    found.add(child);
+    descendantRelations(index, child, found);
+  }
+  return found;
+}
+
+/** Polygon layers a composite face can adopt as its area identity. */
+function polygonLayerChoices(project) {
+  return orderedGroups(projectCategories(project))
+    .flatMap((group) => orderedLayers(project, group))
+    .filter((item) => item.geometry === 'polygon' && !item.legacy && !item.internal);
+}
+
+/**
+ * Move a composite face to another polygon layer. Fixed classification tags of
+ * the old layer are removed only when they still carry the old fixed value, so
+ * free tags written by the author survive the switch.
+ */
+function setAreaCategory(project, relation, categoryId) {
+  const live = (project.relations || []).find((item) => item.id === relation.id);
+  if (!live) return;
+  const oldId = relationAreaCategory(live);
+  const oldSemantics = oldId ? categorySemantics(oldId) : {};
+  const nextSemantics = categoryId ? categorySemantics(categoryId) : {};
+  const tags = { ...(live.tags || {}) };
+  for (const [key, value] of Object.entries(oldSemantics))
+    if (tags[key] === value && nextSemantics[key] !== value) delete tags[key];
+  for (const [key, value] of Object.entries(nextSemantics)) tags[key] = value;
+  setRelationTags(project, live.id, tags);
+  live.category = categoryId || 'multipolygon';
+}
 
 function memberLabel(project, member) {
   const id = memberId(member);
@@ -91,15 +133,23 @@ function issueMarkup(issues) {
 
 function tagsMarkup(relation, legacy) {
   const tags = relation.tags || {};
-  const rows = Object.entries(tags).map(([key, value]) => `
+  const type = relationTypeOf(relation) || relation.type || 'multipolygon';
+  // The relation type is the classification tag. It is owned by the relation
+  // kind, pinned first, and cannot be renamed or removed here.
+  const locked = `<div class="relation-tag-row tag-locked" title="由关系类型决定">
+      <input data-tag-key value="type" disabled>
+      <span>=</span>
+      <input data-tag-value value="${esc(type)}" disabled>
+    </div>`;
+  const rows = Object.entries(tags).filter(([key]) => key !== 'type').map(([key, value]) => `
     <div class="relation-tag-row">
       <input data-tag-key value="${esc(key)}" ${legacy ? 'disabled' : ''}>
       <span>=</span>
       <input data-tag-value value="${esc(String(value))}" ${legacy ? 'disabled' : ''}>
       ${legacy ? '' : '<button type="button" data-tag-remove title="删除标签">×</button>'}
     </div>`).join('');
-  return `<div class="relation-section"><h3>标签</h3><div class="relation-tags">${rows}</div>
-    ${legacy ? '' : '<button type="button" data-tag-add>添加标签</button>'}</div>`;
+  return `<div class="relation-section"><h3>标签</h3><div class="relation-tags">${locked}${rows}</div>
+    ${legacy ? '' : '<div class="tag-list-actions"><button type="button" data-tag-add title="添加标签" aria-label="添加标签">添加标签 +</button></div>'}</div>`;
 }
 
 function membersMarkup(project, relation, members, legacy, type, locked = false) {
@@ -184,9 +234,8 @@ function inspectorMembersMarkup(project, members) {
 }
 
 /** Inspector parent rows use each parent relation's own type pill. */
-function inspectorParentsMarkup(project, relation) {
+function inspectorParentsMarkup(project, relation, { readOnly = false } = {}) {
   const parents = [...buildRelationIndex(project).parentsOf(relation.id)];
-  if (!parents.length) return '';
   const rows = parents.map((id) => {
     const parent = (project?.relations || []).find((item) => item.id === id);
     const pill = relationKind(parent && relationTypeOf(parent));
@@ -198,8 +247,9 @@ function inspectorParentsMarkup(project, relation) {
     </li>`;
   }).join('');
   return `<details class="property-section relation-parents-section" open>
-    <summary>父关系</summary>
-    <ul class="relation-parent-list">${rows}</ul>
+    <summary>父对象</summary>
+    <ul class="relation-parent-list">${rows || '<li class="relation-empty">暂无父对象</li>'}</ul>
+    ${readOnly ? '' : '<div class="add-to-relation"><button type="button" data-inspector-add-parent>添加到关系…</button></div>'}
   </details>`;
 }
 
@@ -282,6 +332,9 @@ function installStyles() {
     .relation-section h3 { font-size: 13px; margin: 0 0 6px; }
     .relation-tag-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
     .relation-tag-row input { flex: 1; min-width: 60px; }
+    .relation-tag-row.tag-locked input { opacity: .72; }
+    .tag-list-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+    .tag-list-actions > button { width: auto; min-width: 0; height: 26px; padding: 0 9px; font-size: 12px; white-space: nowrap; }
     .relation-members { width: 100%; border-collapse: collapse; font-size: 12px; }
     .relation-members th, .relation-members td { padding: 4px 6px; border-bottom: 1px solid rgba(0,0,0,.08); text-align: left; }
     .relation-members tr.missing td { background: rgba(201,42,42,.08); }
@@ -309,7 +362,20 @@ function installStyles() {
     .relation-inspector .relation-section { margin-top: 8px; }
     .relation-inspector-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .relation-inspector-head .relation-row-meta { margin: 0; }
-    .relation-inspector-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .relation-inspector-actions {
+      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px;
+      width: 100%; margin-top: 8px;
+    }
+    .relation-inspector-actions > button { width: 100%; min-width: 0; }
+    .relation-inspector-actions [data-inspector-ring],
+    .relation-inspector-actions [data-inspector-edit] { grid-column: span 3; }
+    .relation-inspector-actions [data-inspector-members],
+    .relation-inspector-actions [data-inspector-zoom],
+    .relation-inspector-actions [data-inspector-delete] { grid-column: span 2; }
+    .relation-inspector-actions .relation-action-wide { grid-column: 1 / -1; }
+    .relation-inspector-actions [data-inspector-delete] {
+      color: #ff7b7b; border-color: rgba(255, 123, 123, .45);
+    }
     .relation-primary .relation-name-field { display: block; margin-bottom: 6px; }
     .relation-primary .relation-section { margin-top: 8px; }
   `;
@@ -522,11 +588,18 @@ export function installRelationPanel(deps) {
       return;
     }
     if (data.memberRemove !== undefined) {
-      const member = currentMembers()[Number(data.memberRemove)];
+      const membersNow = currentMembers();
+      const member = membersNow[Number(data.memberRemove)];
+      const outers = membersNow.filter((item) => item?.type === 'way' && item.role !== 'inner');
+      const collapseOuter = member?.type === 'way' && member.role === 'inner' && outers.length === 1
+        ? memberId(outers[0])
+        : null;
       if (member) withEdit(() => removeMembers(p, currentId, [memberKey(member)]), '移除关系成员');
       if (currentId && !relationOf(currentId)) {
         currentId = null;
         deps.setSelectedRelations([]);
+        if (collapseOuter && (p.features || []).some((feature) => feature.id === collapseOuter))
+          deps.setSelectedFeatures([collapseOuter]);
       }
       return;
     }
@@ -555,9 +628,11 @@ export function installRelationPanel(deps) {
     for (const row of root.querySelectorAll('.relation-tag-row')) {
       const key = row.querySelector('[data-tag-key]')?.value?.trim();
       const value = row.querySelector('[data-tag-value]')?.value ?? '';
-      if (key) tags[key] = value;
+      // The classification tag is owned by the relation kind and cannot be
+      // changed through the free tag list.
+      if (key && key !== 'type') tags[key] = value;
     }
-    if (!tags.type) tags.type = relationTypeOf(relation) || relation.type || 'multipolygon';
+    tags.type = relationTypeOf(relation) || relation.type || 'multipolygon';
     withEdit(() => setRelationTags(project(), relationId, tags), '修改关系标签');
   }
 
@@ -589,10 +664,9 @@ export function installRelationPanel(deps) {
   }
 
   /**
-   * Right-sidebar inspector for the selected relation. With `tabs` the panel
-   * becomes three pages that match ordinary objects: the area/primary page
-   * (name + tags), the object page (members/validation) and the layer page
-   * appended by the caller. Without tabs (mobile) the flat list is kept.
+   * Right-sidebar inspector for the selected relation. The object page carries
+   * identity, OSM tags and members; the layer page is appended by the caller.
+   * Without tabs (mobile) the flat list keeps the same identity and tag editor.
    */
   function renderInspector(container, { tabs = false } = {}) {
     installStyles();
@@ -601,6 +675,7 @@ export function installRelationPanel(deps) {
     const relation = (p.relations || []).find((item) => item.id === id);
     if (!relation) return false;
     const type = relationTypeOf(relation);
+    const areaId = relationAreaCategory(relation);
     const legacy = isLegacyAdminRelation(relation);
     const locked = relationLocked(p, relation);
     const readOnly = legacy || locked;
@@ -611,52 +686,89 @@ export function installRelationPanel(deps) {
     const color = relationTypeColor(type);
     const badge = `<span class="relation-type-badge" style="--relation-color:${esc(color)}">${esc(typeLabel(type))}</span>`;
     const meta = `<p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}${locked ? ' · 已锁定' : ''}</p>`;
+    const canDrawRing = relationTypeOf(relation) === 'multipolygon';
     const actions = `<div class="relation-inspector-actions">
-        <button type="button" data-inspector-edit>编辑关系…</button>
+        ${canDrawRing ? `<button type="button" data-inspector-ring ${locked ? 'disabled' : ''}>绘制孔洞/不相连区</button>` : ''}
+        <button type="button" data-inspector-edit class="${canDrawRing ? '' : 'relation-action-wide'}">编辑关系…</button>
         <button type="button" data-inspector-members>选择成员</button>
         <button type="button" data-inspector-zoom>缩放到关系</button>
-        <button type="button" data-inspector-delete ${locked ? 'disabled' : ''}>删除</button>
+        <button type="button" data-inspector-delete ${locked ? 'disabled' : ''}>删除关系</button>
       </div>`;
     const memberList = `<div class="relation-section"><h3>成员（${members.length}）</h3>
         <ul class="relation-issues">${members.map((member) =>
           `<li>${esc(member.type)} · ${esc(memberLabel(p, member))}${member.role ? ` · ${esc(member.role)}` : ''}</li>`).join('') || '<li>暂无成员</li>'}</ul>
       </div>`;
     const memberRows = inspectorMembersMarkup(p, members);
-    const parentRows = inspectorParentsMarkup(p, relation);
+    const parentRows = inspectorParentsMarkup(p, relation, { readOnly });
     const inspectorActions = `<details class="property-section relation-actions" open><summary>操作</summary>${actions}</details>`;
-    const validation = `<div class="relation-section"><h3>校验</h3>${issueMarkup(issues)}</div>`;
+    const validation = `<details class="property-section relation-validation-section" ${issues.length ? 'open' : ''}>
+        <summary>校验${issues.length ? `（${issues.length}）` : ''}</summary>
+        <div class="relation-section">${issueMarkup(issues)}</div>
+      </details>`;
     const nameField = `<label class="name-generator-field relation-name-field">名称<span class="name-generator-input-wrap"><input data-relation-name value="${esc(relation.name || '')}" placeholder="未命名" ${locked ? 'disabled' : ''}></span></label>`;
+    const areaChoices = type === 'multipolygon' ? polygonLayerChoices(p) : [];
+    const areaValue = areaId || '';
+    const areaField = areaChoices.length
+      ? `<label class="relation-area-field">所属图层<select data-relation-area ${locked ? 'disabled' : ''}>
+          <option value="" ${areaValue ? '' : 'selected'}>（未指定）</option>
+          ${areaChoices.map((item) => `<option value="${esc(item.id)}" ${item.id === areaValue ? 'selected' : ''}>${esc(groupName(item.group))} / ${esc(item.name)}</option>`).join('')}
+        </select></label>`
+      : '';
+    const tagSlot = '<div class="relation-tag-slot"></div>';
     if (!tabs) {
       container.innerHTML = `<div class="relation-inspector">
         <div class="relation-inspector-head">${badge}<strong>${esc(title)}</strong></div>
-        ${meta}${actions}${memberList}${validation}
+        ${meta}${nameField}${areaField}${tagSlot}${actions}${memberList}${validation}
       </div>`;
     } else {
-      container.innerHTML = `
-        <div class="relation-primary" data-panel="relation">
-          ${notes}${nameField}${tagsMarkup(relation, readOnly)}
-        </div>
-        <div class="relation-object" data-panel="object">
-          ${inspectorActions}${memberRows}${validation}${parentRows}
-        </div>`;
+      // Keep these sections as direct children so the tab renderer can group
+      // only identity + tags under 属性 and leave the rest independent.
+      container.innerHTML =
+        `${notes}${nameField}${areaField}${tagSlot}` +
+        `${inspectorActions}${memberRows}${parentRows}${validation}`;
+    }
+    // Relations reuse the simple area's semantic fields (湖泊 / 水面 …) and
+    // write the same key=value list, so both editing schemes stay available.
+    const tagHost = container.querySelector('.relation-tag-slot');
+    if (tagHost) {
+      const tagTarget = {
+        read: (key) => relation.tags?.[key] ?? '',
+        keys: () => Object.keys(relation.tags || {}).filter((key) => key !== 'type'),
+        supports: () => true,
+        write: (key, value) => {
+          const live = relationOf(relation.id);
+          if (!live) return;
+          setRelationTags(p, relation.id, { ...(live.tags || {}), [key]: value });
+        },
+        remove: (key) => {
+          const live = relationOf(relation.id);
+          if (!live) return;
+          const tags = { ...(live.tags || {}) };
+          delete tags[key];
+          setRelationTags(p, relation.id, tags);
+        },
+      };
+      const lockedTags = new Map([['type', type || 'multipolygon']]);
+      for (const [key, value] of Object.entries(areaId ? categorySemantics(areaId) : {}))
+        if (key !== 'type') lockedTags.set(key, value);
+      tagHost.replaceWith(
+        renderTagEditor({
+          categoryId: areaId || `relation_${type || 'relation'}`,
+          fields: areaId ? propertyFields(areaId) : [],
+          targets: [tagTarget],
+          locked: lockedTags,
+          readOnly,
+          edit: (fn, label) => deps.edit(fn, label),
+          writeLabel: '修改关系标签',
+          deleteLabel: '删除标签',
+        }),
+      );
     }
     const stillSelected = () => deps.getSelectedRelationIds().includes(relation.id);
     container.onclick = (event) => {
       if (!stillSelected()) return;
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.dataset.tagAdd !== undefined) {
-        container.querySelector('.relation-tags')?.insertAdjacentHTML(
-          'beforeend',
-          '<div class="relation-tag-row"><input data-tag-key placeholder="键"><span>=</span><input data-tag-value placeholder="值"><button type="button" data-tag-remove>×</button></div>',
-        );
-        return;
-      }
-      if (button.dataset.tagRemove !== undefined) {
-        button.closest('.relation-tag-row')?.remove();
-        commitTags(container, relation.id);
-        return;
-      }
       if (button.dataset.inspectorMember !== undefined) {
         const member = members[Number(button.dataset.inspectorMember)];
         if (!member) return;
@@ -665,6 +777,35 @@ export function installRelationPanel(deps) {
       }
       if (button.dataset.inspectorParent !== undefined)
         return deps.setSelectedRelations([button.dataset.inspectorParent]);
+      if (button.dataset.inspectorAddParent !== undefined) {
+        const index = buildRelationIndex(p);
+        const blocked = descendantRelations(index, relation.id);
+        blocked.add(relation.id);
+        for (const parentId of index.parentsOf(relation.id)) blocked.add(parentId);
+        const candidates = (p.relations || []).filter(
+          (item) => item.id && !blocked.has(item.id) && !isLegacyAdminRelation(item),
+        );
+        if (!candidates.length) return deps.notify('没有可添加的关系');
+        const bounds = button.getBoundingClientRect();
+        return showMenu(
+          candidates.map((item) => ({
+            label: item.name || item.tags?.name || typeLabel(relationTypeOf(item)),
+            action: () =>
+              deps.edit(
+                () => addMembers(p, item.id, [{ type: 'relation', ref: relation.id, role: '' }]),
+                '添加关系成员',
+              ),
+          })),
+          bounds.right,
+          bounds.bottom,
+        );
+      }
+      if (button.dataset.inspectorRing !== undefined) {
+        deps.setSelectedRelations([relation.id]);
+        deps.command?.('hole');
+        if (dialog?.open) dialog.close();
+        return;
+      }
       if (button.dataset.inspectorEdit !== undefined) return open(relation.id);
       if (button.dataset.inspectorMembers !== undefined)
         return deps.setSelectedFeatures(memberFeatureIds(p, members));
@@ -687,8 +828,11 @@ export function installRelationPanel(deps) {
         }, '修改关系名称');
         return;
       }
-      if (event.target.matches('[data-tag-key],[data-tag-value]'))
-        commitTags(container, relation.id);
+      if (event.target.matches('[data-relation-area]')) {
+        if (readOnly) return;
+        deps.edit(() => setAreaCategory(p, relation, event.target.value), '修改复合面图层');
+        return;
+      }
     };
     return true;
   }

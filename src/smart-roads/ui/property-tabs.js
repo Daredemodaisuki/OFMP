@@ -1,10 +1,12 @@
 const choices = new WeakMap();
 const MEMORY_KEY = 'ofmp.inspector-tab.v1';
+const PAGE_ALIASES = { attributes: 'object' };
+const normalizePage = (key) => PAGE_ALIASES[key] || key;
 let manualTab;
 function rememberedTab() {
   if (manualTab === undefined) {
     try {
-      manualTab = globalThis.localStorage?.getItem(MEMORY_KEY) || null;
+      manualTab = normalizePage(globalThis.localStorage?.getItem(MEMORY_KEY) || null);
     } catch {
       manualTab = null;
     }
@@ -12,7 +14,8 @@ function rememberedTab() {
   return manualTab;
 }
 function rememberTab(key) {
-  if (!['attributes', 'object', 'transform', 'layer'].includes(key)) return;
+  key = normalizePage(key);
+  if (!['road', 'object', 'transform', 'layer'].includes(key)) return;
   manualTab = key;
   try {
     globalThis.localStorage?.setItem(MEMORY_KEY, key);
@@ -26,26 +29,32 @@ export function parkCanvasControls() {
   document.querySelector('.inspector').append(canvasPanel);
 }
 
-/** Which page owns a direct child of the inspector container. */
-function groupOf(child) {
-  if (child.matches('.object-structure-controls'))
-    return child.matches('.attribute-structure') ? 'attributes' : 'layer';
-  // Rendering settings (height, structure, line style) live with the layer.
-  if (child.matches('.layer-properties, .render-settings, .object-line-controls')) return 'layer';
+/**
+ * Which page owns a direct child of the inspector container. Sections declare
+ * their page with `data-inspector-page`; the class fallbacks keep tool panels
+ * and existing helpers working while they migrate.
+ */
+function pageOf(child) {
+  if (child.dataset.inspectorPage) return child.dataset.inspectorPage;
+  // OSM-unrelated road data: switch, width, cross-section, side ranges.
+  if (child.matches('.road-property-controls, .road-controls, .smart-road-controls, .side-range-controls'))
+    return 'road';
+  if (child.matches('.layer-properties, .render-settings, .object-line-controls, .object-structure-controls'))
+    return 'layer';
   if (child.matches('.reference-transform-panel, .object-transform-panel')) return 'transform';
-  // Editing operations and parent navigation live on the object page.
-  if (child.matches('.object-operations, .advanced-object-tools, .object-parents, .add-to-relation'))
+  // Identity, OSM tags, parents/members and operations share the object page.
+  if (child.matches('.object-operations, .advanced-object-tools, .object-parents, .object-members, .add-to-relation, .semantic-properties, .object-identity'))
     return 'object';
-  // Attribute fields and road profiles stay on the attribute page so every
-  // object type exposes one predictable property page.
-  if (child.matches('.road-property-controls, .smart-road-controls, .semantic-properties'))
-    return 'attributes';
-  if (child.dataset.panel || child.matches('.smart-editor')) return child.dataset.panel || 'junction';
-  return 'attributes';
+  if (child.dataset.panel || child.matches('.smart-editor')) {
+    const panel = child.dataset.panel || 'junction';
+    return panel === 'attributes' ? 'object' : panel;
+  }
+  return 'object';
 }
 
 // Move existing controls, retaining their listeners and focus behavior.
-export function propertyTabs(container, preferred = 'attributes', identity = '', navigation = {}) {
+export function propertyTabs(container, preferred = 'object', identity = '', navigation = {}) {
+  preferred = normalizePage(preferred);
   const previous = choices.get(container);
   const context = (value) => {
     if (typeof value !== 'string') return '';
@@ -60,11 +69,12 @@ export function propertyTabs(container, preferred = 'attributes', identity = '',
     if (value.startsWith('side-range:')) return 'side-range';
     return 'object';
   };
+  const previousTab = previous && normalizePage(previous.tab);
   const sameContext = previous && context(previous.identity) === context(identity);
   // Keep the last page while inspecting another object in the same context.
   // A context transition is intentional: entering engineering or starting a
   // road draw must land on the page that exposes that workflow.
-  const remembered = sameContext && previous.tab !== 'attributes' ? previous.tab : null;
+  const remembered = sameContext && previousTab !== 'object' ? previousTab : null;
   const objectContext = ['object', 'part', 'reference'].includes(context(identity));
   let selected = (objectContext && navigation.remember !== false && rememberedTab()) || remembered || preferred;
   if (navigation.force) selected = preferred;
@@ -72,30 +82,23 @@ export function propertyTabs(container, preferred = 'attributes', identity = '',
   // changes, so a lake always opens on its area page rather than inheriting the
   // previous object's tab.
   if (navigation.resetOnIdentity && previous && previous.identity !== identity) selected = preferred;
-  // A new road-drawing session is a deliberate navigation action.  Do not
-  // carry a previously selected object page into the road controls, but
-  // keep the user's page after ordinary redraws of the same session.
-  if (identity.startsWith('drawing:') && preferred === 'attributes' && previous?.identity !== identity)
-    selected = 'attributes';
   const groups = new Map();
   for (const child of [...container.children]) {
-    const key = groupOf(child);
+    const key = pageOf(child);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(child);
   }
-  if (navigation.showAttributes === false) groups.delete('attributes');
   if (navigation.showTransform === false) groups.delete('transform');
   if (navigation.showLayer === false) groups.delete('layer');
+  const showObject = navigation.showObject !== false && navigation.showAttributes !== false;
   const fixed = [
-    ...(navigation.showAttributes === false ? [] : ['attributes']),
+    ...(showObject ? ['object'] : []),
     ...(navigation.showTransform === false ? [] : ['transform']),
     ...(navigation.showLayer === false ? [] : ['layer']),
   ];
-  for (const key of fixed) {
-    if (!groups.has(key) || (navigation.hasSelection === false && key !== 'layer')) groups.set(key, []);
-  }
+  for (const key of fixed) if (!groups.has(key)) groups.set(key, []);
   const names = {
-    attributes: navigation.attributeTitle || '属性',
+    road: '道路',
     object: '对象',
     engineering: '工程',
     railway: navigation.railwayTitle || '铁路',
@@ -112,12 +115,13 @@ export function propertyTabs(container, preferred = 'attributes', identity = '',
   const nav = document.createElement('div');
   nav.className = 'property-tabs';
   nav.setAttribute('role', 'tablist');
+  let badge = null;
   if (navigation.badge?.label) {
-    const badge = document.createElement('span');
+    badge = document.createElement('span');
     badge.className = 'property-tab-badge';
     badge.textContent = navigation.badge.label;
     if (navigation.badge.color) badge.style.setProperty('--relation-color', navigation.badge.color);
-    nav.append(badge);
+    if (navigation.badge.subLabel) badge.title = navigation.badge.subLabel;
   }
   const panes = new Map();
   container.replaceChildren(nav);
@@ -132,11 +136,11 @@ export function propertyTabs(container, preferred = 'attributes', identity = '',
     }
     navigation.onActivate?.(key, manual);
   };
-  // Keep the inspector navigation stable across object types.  Workflow-only
+  // Keep the inspector navigation stable across object types. Workflow-only
   // pages and common pages always have the same visual order.
   const order = [
     ...(primary?.key ? [primary.key] : []),
-    'attributes', 'object', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer',
+    'road', 'object', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer',
   ];
   for (const key of order.filter((key) => groups.has(key))) {
     const children = groups.get(key);
@@ -144,28 +148,30 @@ export function propertyTabs(container, preferred = 'attributes', identity = '',
     pane.className = 'property-tab-pane';
     pane.dataset.tab = key;
     pane.setAttribute('role', 'tabpanel');
-    if (!children.length && key !== 'layer') {
+    if (!children.length && key !== 'layer' && key !== 'road') {
       pane.classList.add('inspector-empty-pane');
       const hint = document.createElement('p');
       hint.className = 'inspector-empty-hint';
       hint.textContent = navigation.hasSelection === false || navigation.hasSelection === undefined
         ? '选择对象以开始' : '此对象没有可设置的选项';
       pane.append(hint);
-    } else if (key === 'attributes') {
-      const plain = children.filter(
-        (child) => !child.matches('.semantic-properties, .road-property-controls, .smart-road-controls, .object-structure-controls'),
-      );
-      const semantic = children.filter((child) => child.matches('.semantic-properties'));
-      for (const child of semantic) child.querySelector('.section-heading')?.remove();
-      const structure = children.filter((child) => child.matches('.object-structure-controls'));
+    } else if (key === 'object') {
+      // Only identity fields and the tag editor belong to the collapsible
+      // 属性 group. Operations, members, parents and other sections stay
+      // outside it so collapsing 属性 never hides them.
+      const identity = children.filter((child) =>
+        child.matches('label, .field-row, .semantic-properties, .relation-note'));
+      const rest = children.filter((child) => !identity.includes(child));
+      for (const child of identity)
+        if (child.matches('.semantic-properties')) child.querySelector('.section-heading')?.remove();
       const card = document.createElement('details');
       card.className = 'property-section inspector-card';
       card.open = true;
       const title = document.createElement('summary');
       title.textContent = '属性';
-      card.append(title, ...plain, ...semantic, ...structure);
+      card.append(title, ...identity);
       if (card.childElementCount > 1) pane.append(card);
-      pane.append(...children.filter((child) => child.matches('.road-property-controls, .smart-road-controls')));
+      pane.append(...rest);
     } else if (key === 'layer') {
       // Rendering controls first, then the ordinary layer properties.
       const rank = (child) =>
@@ -184,5 +190,7 @@ export function propertyTabs(container, preferred = 'attributes', identity = '',
     button.onclick = () => activate(key, true);
     nav.append(button);
   }
+  // The kind pill belongs to the right edge of the tab bar.
+  if (badge) nav.append(badge);
   activate(groups.has(selected) ? selected : groups.has(preferred) ? preferred : groups.keys().next().value);
 }

@@ -170,7 +170,7 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
         ['更改图层…', 'changeLayer'],
         null,
         ['插入节点', 'insertNode'],
-        ['绘制孔洞', 'hole'],
+        ['绘制孔洞/不相连区', 'hole'],
         ['反转线方向', 'reverse'],
         null,
         ['取消绘制', 'cancel', 'Esc'],

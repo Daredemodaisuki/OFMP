@@ -173,10 +173,10 @@ body :is(input[type='number'])::-webkit-outer-spin-button {
 .workspace aside .property-tab-badge {
   flex: 0 0 auto;
   align-self: center;
-  margin: 0 8px 0 2px;
+  margin: 0 2px 0 auto;
   padding: 1px 9px;
   border-radius: 999px;
-  background: var(--relation-color, #3b7dd8);
+  background: var(--relation-color, #9c36b5);
   color: #fff;
   font-size: 12px;
   line-height: 1.5;
@@ -338,6 +338,23 @@ body :is(input[type='number'])::-webkit-outer-spin-button {
   flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .inspector .object-parent-list button {
+  flex:0 0 auto; width:auto; min-width:22px; padding:0 6px;
+}
+.inspector .object-member-list {
+  display:flex; flex-direction:column; gap:2px; margin:0; padding:0; list-style:none;
+}
+.inspector .object-member-list li {
+  display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0;
+}
+.inspector .object-member-list .relation-row-pill {
+  flex:0 0 auto; padding:0 7px; border:1px solid var(--relation-color, #6b7280);
+  border-radius:999px; background:transparent; color:var(--relation-color, #6b7280);
+  font-size:11px; line-height:1.5; white-space:nowrap;
+}
+.inspector .object-member-list .object-member-name {
+  flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.inspector .object-member-list button {
   flex:0 0 auto; width:auto; min-width:22px; padding:0 6px;
 }
 .inspector .add-to-relation { margin-top:12px; }

@@ -79,6 +79,22 @@ test("admin1–10 defaults and explicit overrides support custom text layers", (
   assert.equal(adminBoundaries(p,another).length,1);
   for (let n = 1; n <= 10; n++) assert.ok(boundaryCategory(n));
 });
+test("an administrative relation linked by its label node counts despite a stale place id", () => {
+  const p = createProject();
+  const target = place(p, 50, 50, "测试", 6);
+  const edge = line(p, [[0, 0], [100, 0]], 6);
+  p.relations.push({
+    id: "stale-admin",
+    type: "boundary",
+    tags: { type: "boundary", boundary: "administrative" },
+    members: [
+      { type: "node", ref: target.nodes[0], role: "label" },
+      { type: "way", ref: edge.id, role: "outer" },
+    ],
+    extensions: { administrative: { placeId: "old-place-id" } },
+  });
+  assert.deepEqual(adminBoundaries(p, target).map((feature) => feature.id), [edge.id]);
+});
 test("a boundary level belongs to its specific layer, ignoring stale tags retained by a layer transfer", () => {
   const p = createProject(),
     f = line(

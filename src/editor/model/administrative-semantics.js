@@ -73,6 +73,9 @@ export function administrativePlaceMembers(p, relation) {
 
 export const isAdministrativeRelation = (relation) => {
   if (!relation) return false;
+  // Records written by the editor carry the owning place explicitly; older
+  // files may have lost or never had the boundary=administrative tag.
+  if (relation.extensions?.administrative?.placeId) return true;
   if (isLegacyAdministrativeRelation(relation)) return true;
   return relationTypeOf(relation) === 'boundary' && relation.tags?.boundary === 'administrative';
 };
@@ -87,9 +90,20 @@ export function administrativeBoundaryIds(relation) {
 
 export function administrativeRelationsForPlace(p, placeId) {
   if (!placeId) return [];
-  return (p?.relations || []).filter(
-    (relation) => isAdministrativeRelation(relation) && administrativePlaceId(relation) === placeId,
-  );
+  const place = placeFeature(p, placeId);
+  const placeNodes = new Set(place?.nodes || []);
+  return (p?.relations || []).filter((relation) => {
+    if (!isAdministrativeRelation(relation)) return false;
+    if (administrativePlaceId(relation) === placeId) return true;
+    // Older files can keep a stale place id while their label/admin_centre
+    // member still points at the selected place. Count that relation too.
+    return (relation.members || []).some(
+      (member) =>
+        member?.type === 'node' &&
+        placeNodes.has(memberId(member)) &&
+        ['label', 'admin_centre'].includes(member.role || ''),
+    );
+  });
 }
 
 export function administrativeBoundaryIdsForPlace(p, placeId) {

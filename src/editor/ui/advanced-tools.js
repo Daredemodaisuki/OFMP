@@ -940,7 +940,7 @@ export function installAdvanced(api) {
     container.className = 'advanced-object-tools button-row';
     for (const [action, label, enabled] of [
       ['boolean', '面布尔运算', fs.length >= 2 && fs.every((f) => f.geometry === 'polygon')],
-      ['hole', '绘制孔洞', fs.length === 1 && fs[0].geometry === 'polygon'],
+      ['hole', '绘制孔洞/不相连区', fs.length === 1 && fs[0].geometry === 'polygon'],
       ['simplify', '简化节点', fs.some((f) => ['line', 'polygon'].includes(f.geometry))],
       ['smooth', '平滑线形', fs.some((f) => ['line', 'polygon'].includes(f.geometry))],
     ]) {
@@ -1000,7 +1000,7 @@ export function installAdvanced(api) {
         action: () => areaDialog(),
       },
       {
-        label: '绘制孔洞',
+        label: '绘制孔洞/不相连区',
         disabled: selected().length !== 1 || selected()[0]?.geometry !== 'polygon',
         action: () => api.command('hole'),
       },

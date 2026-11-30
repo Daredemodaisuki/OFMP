@@ -11,6 +11,7 @@ import { relationTypeOf } from '../../src/editor/model/relation-catalog.js';
 import { areaContains, areaRings } from '../../src/editor/geometry/area-rings.js';
 import {
   appendInnerWay,
+  appendRingWay,
   convertFeatureToMultipolygon,
   createMultipolygon,
   relationAreaFeature,
@@ -188,6 +189,15 @@ test('convertFeatureToMultipolygon migrates legacy holes into inner ways', () =>
   assert.equal(area.nodes.length, 4, 'relation area uses implicit closure');
 });
 
+test('appendRingWay adds a disjoint ring as a new outer', () => {
+  const project = createProject();
+  const area = drawnArea(project, 'water', square(0, 0, 20));
+  const relation = convertFeatureToMultipolygon(project, area.id);
+  const outer = appendRingWay(project, relation.id, square(30, 0, 20));
+  assert.equal(roles(relation)[outer.id], 'outer');
+  assert.equal(roles(relation)[area.id], 'outer');
+});
+
 test('appendInnerWay adds a real closed way as an inner ring', () => {
   const project = createProject();
   const lake = drawnArea(project, 'water', square(0, 0, 20));
@@ -266,6 +276,21 @@ test('removing the last inner collapses a bare outer into a simple area', () => 
   assert.equal(outer.name, '湖');
   assert.equal(outer.properties.notes, '保留');
   assert.equal(outer.style.fill, '#123456');
+});
+
+test('removing the last inner keeps a multi-outer relation intact', () => {
+  const project = createProject();
+  const first = drawnArea(project, 'water', square(0, 0, 20));
+  const second = drawnArea(project, 'water', square(30, 0, 20));
+  const relation = createMultipolygon(project, [first.id, second.id]);
+  const inner = appendInnerWay(project, relation.id, square(5, 5, 5));
+  removeMembers(project, relation.id, [`way:${inner.id}`]);
+  assert.ok(project.relations.some((item) => item.id === relation.id));
+  for (const feature of [first, second]) {
+    const live = project.features.find((item) => item.id === feature.id);
+    assert.equal(live.category, 'relation_part');
+    assert.equal(live.geometry, 'line');
+  }
 });
 
 test('a referenced single-outer relation is not collapsed', () => {
