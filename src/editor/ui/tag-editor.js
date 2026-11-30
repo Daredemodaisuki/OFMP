@@ -91,11 +91,22 @@ export function renderTagEditor({
 
   const listBox = document.createElement('div');
   listBox.className = 'tag-list';
-  const makeRow = (key, value, { readOnly: rowReadOnly = false } = {}) => {
+  // Abandoned custom rows are cleaned up, but never the row still being filled
+  // in and never a semantic / entity-determined column.
+  const pruneIncomplete = (except = null) => {
+    for (const row of listBox.querySelectorAll('.tag-row[data-tag-custom]')) {
+      if (row === except) continue;
+      const key = row.querySelector('[data-tag-key]')?.value.trim();
+      const value = row.querySelector('[data-tag-value]')?.value.trim();
+      if (!key || !value) row.remove();
+    }
+  };
+  const makeRow = (key, value, { readOnly: rowReadOnly = false, custom = false } = {}) => {
     const lockedRow = locked.has(key);
     const disabled = readOnly || rowReadOnly || lockedRow;
     const row = document.createElement('div');
     row.className = disabled ? 'tag-row tag-locked' : 'tag-row';
+    if (custom) row.dataset.tagCustom = '';
     const keyInput = document.createElement('input');
     keyInput.dataset.tagKey = '';
     keyInput.value = key;
@@ -124,33 +135,65 @@ export function renderTagEditor({
         }
       }, writeLabel);
       currentKey = nextKey;
+      pruneIncomplete(row);
     };
-    keyInput.onchange = commit;
-    valueInput.onchange = commit;
+    keyInput.onchange = () => {
+      if (!keyInput.value.trim() || !valueInput.value.trim()) {
+        pruneIncomplete(row);
+        return;
+      }
+      commit();
+    };
+    valueInput.onchange = () => {
+      if (!keyInput.value.trim()) {
+        pruneIncomplete(row);
+        return;
+      }
+      commit();
+    };
     const remove = document.createElement('button');
     remove.type = 'button';
-    remove.dataset.tagRemove = '';
-    remove.textContent = '×';
-    remove.title = '删除标签';
-    remove.onclick = () => {
-      edit(() => targets.forEach((target) => target.remove(currentKey)), deleteLabel);
-      row.remove();
-    };
+    if (custom) {
+      remove.dataset.tagRemove = '';
+      remove.textContent = '×';
+      remove.title = '删除标签';
+      remove.onclick = () => {
+        edit(() => targets.forEach((target) => target.remove(currentKey)), deleteLabel);
+        row.remove();
+      };
+    } else {
+      remove.dataset.tagClear = '';
+      remove.textContent = '🗑';
+      remove.title = '删除值';
+      remove.onclick = () => {
+        const targetKey = keyInput.value.trim();
+        if (!targetKey) return;
+        edit(() => targets.forEach((target) => target.remove(targetKey)), deleteLabel);
+        valueInput.value = '';
+      };
+    }
     row.append(keyInput, separator, valueInput, remove);
     return row;
   };
 
   for (const [key, value] of locked) listBox.append(makeRow(key, String(value), { readOnly: true }));
-  const keys = new Set();
   // Semantic fields exist even before a value is authored. Show their keys in
   // the tag list with an empty value so the raw view is a complete mirror.
-  for (const field of fields) if (!locked.has(field.key)) keys.add(field.key);
-  for (const target of targets)
-    for (const key of target.keys?.() || []) if (key !== 'name' && !locked.has(key)) keys.add(key);
-  for (const key of keys) {
+  const semanticKeys = new Set(fields.map((field) => field.key));
+  for (const key of semanticKeys) {
+    if (locked.has(key)) continue;
     const values = targets.map((target) => target.read(key) ?? '');
     const shared = values.length && values.every((value) => value === values[0]) ? values[0] : '';
     listBox.append(makeRow(key, shared));
+  }
+  const customKeys = new Set();
+  for (const target of targets)
+    for (const key of target.keys?.() || [])
+      if (key !== 'name' && !locked.has(key) && !semanticKeys.has(key)) customKeys.add(key);
+  for (const key of customKeys) {
+    const values = targets.map((target) => target.read(key) ?? '');
+    const shared = values.length && values.every((value) => value === values[0]) ? values[0] : '';
+    listBox.append(makeRow(key, shared, { custom: true }));
   }
 
   const listPanel = document.createElement('div');
@@ -165,7 +208,8 @@ export function renderTagEditor({
     add.title = '添加标签';
     add.setAttribute('aria-label', '添加标签');
     add.onclick = () => {
-      const row = makeRow('', '');
+      pruneIncomplete();
+      const row = makeRow('', '', { custom: true });
       listBox.append(row);
       row.querySelector('[data-tag-key]')?.focus();
     };

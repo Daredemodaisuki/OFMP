@@ -13,6 +13,9 @@ const { projectView, projectRefOf, projectEntity, projectDomain, projectRender }
   '../../src/editor/api/project-api.js'
 );
 const { resolvedStyle } = await import('../../src/editor/model/style-resolver.js');
+const { appendInnerWay, convertFeatureToMultipolygon } = await import(
+  '../../src/editor/relation/multipolygon.js'
+);
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -106,6 +109,28 @@ test('projection does not mutate the stored flat project', () => {
   const before = JSON.stringify(project);
   layeredProject(project);
   assert.equal(JSON.stringify(project), before);
+});
+
+test('a canonical multipolygon keeps area domain and render state on its relation', () => {
+  const project = createProject();
+  const lake = addFeature(project, 'water', points([0, 0], [20, 0], [20, 20], [0, 20]), {
+    properties: { 'custom:owner': 'city' },
+    style: { color: '#123456' },
+    display: { minZoom: 8 },
+  });
+  const relation = convertFeatureToMultipolygon(project, lake.id);
+  const inner = appendInnerWay(project, relation.id, points([5, 5], [10, 5], [10, 10], [5, 10]));
+
+  const layers = layeredProject(project);
+  const relationRef = osmRef('relation', relation.id);
+  assert.equal(layers.entities.osm.ways[lake.id].holes, undefined);
+  assert.equal(layers.entities.osm.ways[inner.id].holes, undefined);
+  assert.equal(layers.domain.osmMeta[osmRef('way', lake.id)].category, 'relation_part');
+  assert.equal(layers.domain.osmMeta[osmRef('way', inner.id)].category, 'relation_part');
+  assert.equal(layers.domain.osmMeta[relationRef].category, 'water');
+  assert.equal(layers.domain.osmMeta[relationRef].properties['custom:owner'], 'city');
+  assert.equal(layers.render.entities[relationRef].style.color, '#123456');
+  assert.equal(layers.render.entities[relationRef].display.minZoom, 8);
 });
 
 test('a point feature is one tagged OSM node with domain and render entries', () => {

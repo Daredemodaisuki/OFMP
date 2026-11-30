@@ -176,7 +176,7 @@ body :is(input[type='number'])::-webkit-outer-spin-button {
   margin: 0 2px 0 auto;
   padding: 1px 9px;
   border-radius: 999px;
-  background: var(--relation-color, #9c36b5);
+  background: var(--relation-color, #d67718);
   color: #fff;
   font-size: 12px;
   line-height: 1.5;

@@ -212,7 +212,7 @@ test('drawn areas export with an explicit closing node', () => {
   assert.equal(area.geometry, 'polygon');
 });
 
-test('derived inner ways close their rings as well', () => {
+test('legacy holes normalize to canonical closed ways without export-only derived entities', () => {
   const project = createProject();
   const lake = addFeature(project, 'water', [
     { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 },
@@ -230,10 +230,11 @@ test('derived inner ways close their rings as well', () => {
     topLeft: { lon: 10, lat: 10 },
     bottomRight: { lon: 10.01, lat: 9.99 },
   });
-  const ways = [...result.xml.matchAll(/<way id="(-?\d+)"[^>]*>([\s\S]*?)<\/way>/g)];
-  const inner = ways.find((match) => !match[2].includes('<tag'));
-  assert.ok(inner, 'inner way is derived without tags');
-  const refs = [...inner[2].matchAll(/<nd ref="(-?\d+)"\/>/g)].map((match) => match[1]);
+  assert.deepEqual(result.stats, { nodes: 8, ways: 2, relations: 1 });
+  const { dataset } = parseOsmXml(result.xml);
+  const relation = [...dataset.relations.values()].find((item) => item.tags.type === 'multipolygon');
+  const innerId = relation.members.find((member) => member.role === 'inner').ref;
+  const refs = dataset.ways.get(innerId).nodes.map(String);
   assert.equal(refs.length, hole.length + 1);
   assert.equal(refs[0], refs.at(-1));
 });
@@ -256,6 +257,7 @@ test('a polygon with holes exports as a multipolygon relation and reimports its 
     topLeft: { lon: 10, lat: 10 },
     bottomRight: { lon: 10.01, lat: 9.99 },
   });
+  assert.deepEqual(result.stats, { nodes: 10, ways: 2, relations: 1 });
   assert.match(result.xml, /<tag k="type" v="multipolygon"\/>/);
   assert.match(result.xml, /role="inner"/);
 
@@ -263,4 +265,10 @@ test('a polygon with holes exports as a multipolygon relation and reimports its 
   const relation = again.relations.find((item) => item.tags?.type === 'multipolygon');
   assert.ok(relation);
   assert.deepEqual(relation.members.map((member) => member.role).sort(), ['inner', 'outer']);
+  const second = exportOsmXml(again, {
+    topLeft: { lon: 10, lat: 10 },
+    bottomRight: { lon: 10.01, lat: 9.99 },
+  });
+  assert.deepEqual(second.stats, result.stats);
+  assert.equal(second.xml, result.xml, 'export/import/export keeps the canonical relation structure stable');
 });

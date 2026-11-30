@@ -7,6 +7,7 @@ const { createProject, addFeature } = await import('../../src/editor/model/model
 const { relationAreaCategory } = await import('../../src/editor/model/relation-catalog.js');
 const {
   hitRelation,
+  hitMultipolygonMemberWay,
   relationBounds,
   relationCandidatesAt,
   relationGeometry,
@@ -224,6 +225,17 @@ test('relation bounds and hit testing respect holes and tolerance', () => {
   assert.equal(hitRelation(project, { x: 5, y: 5 }, { tolerance: 0.1 }), null);
   assert.equal(hitRelation(project, { x: 20, y: 20 }, { tolerance: 0.5 }), null);
   assert.equal(hitRelation(project, { x: 10.2, y: 5 }, { tolerance: 0.5 })?.relationId, 'mp');
+});
+
+test('multipolygon interior hits the relation while its outline hits the member way', () => {
+  const { project, relation } = multipolygonFixture();
+  assert.equal(hitRelation(project, { x: 1, y: 1 }, { tolerance: 0 })?.relationId, relation.id);
+  const outer = hitMultipolygonMemberWay(project, { x: 0, y: 5 }, { tolerance: 0.1 });
+  assert.equal(outer?.relationId, relation.id);
+  assert.ok(relation.members.some((member) => member.ref === outer.featureId && member.role === 'outer'));
+  const inner = hitMultipolygonMemberWay(project, { x: 2, y: 5 }, { tolerance: 0.1 });
+  assert.ok(relation.members.some((member) => member.ref === inner.featureId && member.role === 'inner'));
+  assert.equal(hitMultipolygonMemberWay(project, { x: 1, y: 1 }, { tolerance: 0.1 }), null);
 });
 
 test('layer markup draws every relation in project order', () => {

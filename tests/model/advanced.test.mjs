@@ -16,7 +16,6 @@ import { inspectMap } from "../../src/editor/validation/map-check.js";
 import { HistoryCodec } from "../../src/editor/state/history-codec.js";
 import { copyObjects, pasteObjects, moveObjects, transferObjects } from "../../src/editor/geometry/object-edit.js";
 import { drawing } from "../../src/editor/render/render.js";
-import { relationLayerMarkup } from "../../src/editor/render/relation.js";
 import { relationAreaFeature } from "../../src/editor/relation/multipolygon.js";
 import { dragSnap } from "../../src/editor/geometry/drag-snap.js";
 import { ZoomLevels, DEFAULT_SETTINGS, validateSettings } from "../../src/editor/state/settings.js";
@@ -101,51 +100,48 @@ test('boolean union, difference, intersection and xor preserve exact areas', () 
   ])
     assert.equal(area(booleanPreview(p, [a.id, b.id], op)), expected);
 });
-test('holes remain real empty geometry through save, selection, copy and move', () => {
+test('multipolygon holes remain real member geometry through save, selection, copy and move', () => {
   const p = createProject(),
     a = addFeature(p, 'water', rect(0, 0, 100, 100), { name: '湖', properties: { notes: '保留' } }),
     b = addFeature(p, 'water', rect(20, 20, 40, 40));
   const [f] = applyAreaResult(p, [a.id, b.id], booleanPreview(p, [a.id, b.id], 'difference'), {
     preserveIds: [b.id],
   });
-  const relation = p.relations.find((item) => (item.members || []).some((member) => member.ref === f.id));
-  assert.ok(relation, '相减结果应成为 multipolygon relation');
+  const relation = p.relations.find((item) => item.tags?.type === 'multipolygon');
+  assert.ok(relation);
   assert.equal(relation.name, '湖');
   assert.equal(relation.category, 'water');
-  assert.equal(relation.properties.notes, '保留');
+  assert.equal(f.category, 'relation_part');
   assert.ok(p.features.some((feature) => feature.id === b.id), '相减面应保留为独立对象');
-  const area = relationAreaFeature(p, relation, { x: 30, y: 30 });
-  assert.equal(area.holes.length, 1);
-  assert.equal(containsPoint(p, area, { x: 30, y: 30 }), false);
-  assert.equal(containsPoint(p, area, { x: 10, y: 10 }), true);
-  assert.equal(featureInBox(p, area, { x: 25, y: 25, x2: 35, y2: 35 }), false);
-  assert.match(relationLayerMarkup(p, { scale: 2, zoom: 18 }), /fill-rule="evenodd"/);
-  // 旧断言：孔洞仍保存在 feature.holes 上。
-  // assert.equal(f.holes.length, 1);
-  // assert.equal(validateProject(...).features.find(...).holes.length, 1);
-  const loaded = validateProject(JSON.parse(JSON.stringify(p)));
-  const loadedRelation = loaded.relations.find((item) => item.id === relation.id);
-  assert.ok(loadedRelation, 'relation 应通过保存/加载保留');
-  assert.equal(
-    relationAreaFeature(loaded, loadedRelation, { x: 30, y: 30 }).holes.length,
-    1,
-    '孔洞通过 inner way 保留',
-  );
-
-  // relation 复制尚未实现，这里验证成员几何复制和移动仍保持孔洞环形状。
+  assert.equal(f.holes.length, 0);
   const innerId = relation.members.find((member) => member.role === 'inner').ref;
   const inner = p.features.find((feature) => feature.id === innerId);
-  const payload = copyObjects(p, [f.id, innerId]);
-  const [outerCopy, innerCopy] = pasteObjects(p, payload, { x: 0, y: 0 });
-  assert.ok(outerCopy && innerCopy);
-  assert.ok(innerCopy.nodes.every((id) => !inner.nodes.includes(id)), '复制后节点应独立');
-  const original = structuredClone(ringPoints(p, inner));
-  const copied = structuredClone(ringPoints(p, innerCopy));
-  assert.deepEqual(copied, original);
-  moveObjects(p, [innerCopy.id], { x: 200, y: 0 });
-  assert.deepEqual(ringPoints(p, inner), original);
-  assert.equal(ringPoints(p, innerCopy)[0][0].x, original[0][0].x + 200);
-  removeFeature(p, innerCopy.id);
+  assert.ok(inner);
+  assert.equal(inner.category, 'relation_part');
+  const areaFeature = relationAreaFeature(p, relation);
+  assert.equal(areaFeature.holes.length, 1);
+  assert.equal(containsPoint(p, areaFeature, { x: 30, y: 30 }), false);
+  assert.equal(containsPoint(p, areaFeature, { x: 10, y: 10 }), true);
+  assert.equal(featureInBox(p, areaFeature, { x: 25, y: 25, x2: 35, y2: 35 }), false);
+  assert.match(drawing(p), /fill-rule="evenodd"/);
+  const saved = validateProject(JSON.parse(JSON.stringify(p)));
+  assert.equal(Object.values(saved.entities.osm.ways).some((way) => way.holes !== undefined), false);
+  assert.equal(saved.relations.find((item) => item.id === relation.id).members.length, 2);
+
+  const memberIds = relation.members.map((member) => member.ref);
+  const copies = pasteObjects(p, copyObjects(p, memberIds), { x: 0, y: 0 });
+  const copiedIds = new Set(copies.map((copy) => copy.id));
+  const copiedRelation = p.relations.find((item) =>
+    item.id !== relation.id && item.tags?.type === 'multipolygon' &&
+    item.members.every((member) => copiedIds.has(member.ref)));
+  assert.ok(copiedRelation);
+  assert.deepEqual(copiedRelation.members.map((member) => member.role).sort(), ['inner', 'outer']);
+  assert.ok(copies.every((copy) => copy.holes.length === 0));
+  const original = structuredClone(ringPoints(p, areaFeature));
+  moveObjects(p, [...copiedIds], { x: 200, y: 0 });
+  assert.deepEqual(ringPoints(p, relationAreaFeature(p, relation)), original);
+  assert.equal(ringPoints(p, relationAreaFeature(p, copiedRelation))[1][0].x, original[1][0].x + 200);
+  removeFeatures(p, [...copiedIds]);
   assert.ok(inner.nodes.every((id) => p.nodes[id]));
 });
 

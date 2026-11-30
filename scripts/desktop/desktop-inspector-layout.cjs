@@ -172,6 +172,27 @@ app.on('browser-window-created', (_, win) =>
           JSON.stringify(after.rows),
         );
       });
+      await test('custom-tag-rows-keep-half-filled-inputs-and-semantic-columns-use-trash', async () => {
+        const half = await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');p.querySelector('[data-tag-add]').click();const rows=()=>[...p.querySelectorAll('.tag-list .tag-row')];const row=rows().at(-1);const key=row.querySelector('[data-tag-key]');key.value='custom:check';key.dispatchEvent(new Event('change',{bubbles:true}));return{custom:rows().filter(r=>r.dataset.tagCustom!==undefined).length,key:key.value,connected:key.isConnected}})()`,
+        );
+        assert.equal(half.custom, 1, JSON.stringify(half));
+        assert.equal(half.key, 'custom:check', JSON.stringify(half));
+        assert.equal(half.connected, true, JSON.stringify(half));
+        await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');const row=[...p.querySelectorAll('.tag-list .tag-row')].find(r=>r.querySelector('[data-tag-key]')?.value==='custom:check');const value=row.querySelector('[data-tag-value]');value.value='ok';value.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+        );
+        await wait();
+        const state = await run(
+          `(()=>{const p=document.querySelector('#properties > .property-tab-pane[data-tab="object"]');const rows=[...p.querySelectorAll('.tag-list .tag-row')];const custom=rows.find(r=>r.querySelector('[data-tag-key]')?.value==='custom:check');const surface=rows.find(r=>r.querySelector('[data-tag-key]')?.value==='surface');return{value:custom?.querySelector('[data-tag-value]')?.value,customButton:custom?.querySelector('button')?.textContent,customTitle:custom?.querySelector('button')?.title,surfaceButton:surface?.querySelector('button')?.textContent,surfaceTitle:surface?.querySelector('button')?.title,surfaceCustom:surface?.dataset.tagCustom??null}})()`,
+        );
+        assert.equal(state.value, 'ok', JSON.stringify(state));
+        assert.equal(state.customButton, '×', JSON.stringify(state));
+        assert.equal(state.customTitle, '删除标签', JSON.stringify(state));
+        assert.equal(state.surfaceButton, '🗑', JSON.stringify(state));
+        assert.equal(state.surfaceTitle, '删除值', JSON.stringify(state));
+        assert.equal(state.surfaceCustom, null, JSON.stringify(state));
+      });
       await test('platform-member-shows-assembly-parent-and-members', async () => {
         await run(
           `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const p=createProject();p.extent={width:1000,height:800};const rail=addFeature(p,'rail',[{x:100,y:300},{x:900,y:300}],{name:'站台轨道'});const platform=addFeature(p,'platform_area',[{x:300,y:250},{x:700,y:250},{x:700,y:350},{x:300,y:350}],{name:'一号站台'});platform.extensions={...(platform.extensions||{}),railwayPlatform:{tracks:[rail.id]}};window.__assemblyIds={rail:rail.id,platform:platform.id};await __ofmpLoadProjectForTest(p);await __ofmpSelectFeatureForTest(rail.id)})()`,
@@ -221,6 +242,17 @@ app.on('browser-window-created', (_, win) =>
           `(()=>{const g=document.querySelector('#overlay [data-selection-highlight="administrative"]');return{paths:g?.querySelectorAll('path').length,label:g?.querySelectorAll('rect,circle').length}})()`,
         );
         assert.ok(state.paths >= 2 && state.label >= 1, JSON.stringify(state));
+      });
+      await test('administrative-relation-highlights-every-node-member-once', async () => {
+        const expected = await run(
+          `(async()=>{const{createProject,addFeature}=await import('./src/editor/model/model.js');const{createRelation}=await import('./src/editor/relation/commands.js');const p=createProject();p.extent={width:1000,height:800};const owner=addFeature(p,'label_city',[{x:400,y:350}],{name:'主地名'});const centre=addFeature(p,'cafe',[{x:500,y:400}],{name:'行政中心'});const label=addFeature(p,'label_town',[{x:600,y:450}],{name:'副地名'});const boundary=addFeature(p,'boundary_county',[{x:200,y:200},{x:800,y:200},{x:800,y:700},{x:200,y:700}],{name:'边界'});const relation=createRelation(p,{tags:{type:'boundary',boundary:'administrative',admin_level:'6'},name:'多点行政关系',members:[{type:'node',ref:owner.nodes[0],role:'label'},{type:'node',ref:centre.nodes[0],role:'admin_centre'},{type:'node',ref:label.nodes[0],role:''},{type:'node',ref:owner.nodes[0],role:'label'},{type:'way',ref:boundary.id,role:'outer'}],extensions:{administrative:{placeId:owner.id}}});await __ofmpLoadProjectForTest(p);await __ofmpSelectRelationForTest(relation.id);return[owner.nodes[0],centre.nodes[0],label.nodes[0]]})()`,
+        );
+        await wait();
+        const highlighted = await run(
+          `Array.from(document.querySelectorAll('#overlay [data-selection-highlight="administrative"] [data-administrative-place-node]')).map(node=>node.dataset.administrativePlaceNode)`,
+        );
+        assert.deepEqual(new Set(highlighted), new Set(expected));
+        assert.equal(highlighted.length, expected.length);
       });
 
       const ids = await run(
@@ -309,6 +341,21 @@ app.on('browser-window-created', (_, win) =>
           `(()=>{const g=document.querySelector('#overlay [data-selection-highlight="relation"]');return{exists:!!g,ids:[...g?.querySelectorAll('[data-relation-id]')||[]].map(n=>n.dataset.relationId)}})()`,
         );
         assert.ok(state.exists && state.ids.length > 0, JSON.stringify(state));
+      });
+      await test('closing-relation-dialog-clears-relation-selection-and-inspector', async () => {
+        await run(`document.querySelector('#properties [data-inspector-edit]').click()`);
+        await wait();
+        assert.equal(await run(`document.getElementById('relationsDialog')?.open`), true);
+        await run(`document.querySelector('#relationsDialog .dialog-close').click()`);
+        await wait();
+        const state = await run(
+          `(()=>({selected:__ofmpSelectionSummary().selectedRelations.length,highlight:!!document.querySelector('#overlay [data-selection-highlight="relation"]'),badge:document.querySelector('#properties .property-tab-badge')?.textContent||''}))()`,
+        );
+        assert.equal(state.selected, 0, JSON.stringify(state));
+        assert.equal(state.highlight, false, JSON.stringify(state));
+        assert.notEqual(state.badge, '复合面', JSON.stringify(state));
+        await run(`window.__ofmpSelectRelationForTest(window.__auditRelations.child)`);
+        await wait();
       });
       await test('relation-parent-section-is-pilled-list-with-jump', async () => {
         const state = await run(

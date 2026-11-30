@@ -226,41 +226,36 @@ test('draft v6 files with a point table still load', () => {
   assert.ok(restored.features.some((feature) => feature.id === featureId));
 });
 
-test('polygon holes become a multipolygon inner way through the layered file', () => {
+test('legacy polygon holes save as a canonical multipolygon with relation domain/render state', () => {
   const project = createProject();
-  const building = addFeature(project, 'building', points([0, 0], [10, 0], [10, 10], [0, 10]), {});
-  const holeNodes = points([2, 2], [4, 2], [4, 4], [2, 4]).map((point) => {
+  const building = addFeature(project, 'building', points([0, 0], [20, 0], [20, 20], [0, 20]), {
+    properties: { 'custom:flag': 'courtyard' },
+    style: { color: '#123456' },
+  });
+  const hole = points([5, 5], [10, 5], [10, 10], [5, 10]).map((point) => {
     const id = crypto.randomUUID();
     project.nodes[id] = point;
     return id;
   });
-  building.holes = [holeNodes];
+  building.holes = [hole];
 
   const data = JSON.parse(serializeProject(project));
-  const relationId = `${building.id}:multipolygon`;
-  const relation = data.entities.osm.relations[relationId];
-  assert.ok(relation, 'the hole is promoted to a multipolygon relation');
-  assert.deepEqual(
-    relation.members.map((member) => member.role),
-    ['outer', 'inner'],
-  );
-  // 旧断言：way 不再携带 holes。
-  // assert.deepEqual(data.entities.osm.ways[building.id].holes, building.holes);
   assert.equal(data.entities.osm.ways[building.id].holes, undefined);
-  assert.equal(data.domain.osmMeta[`osm:way:${building.id}`].holes, undefined);
-  const inner = relation.members.find((member) => member.role === 'inner');
-  assert.deepEqual(data.entities.osm.ways[inner.ref].nodes, holeNodes);
+  const relation = Object.values(data.entities.osm.relations)
+    .find((item) => item.tags?.type === 'multipolygon');
+  assert.ok(relation);
+  assert.deepEqual(relation.members.map((member) => member.role).sort(), ['inner', 'outer']);
+  const inner = relation.members.find((member) => member.role === 'inner').ref;
+  assert.deepEqual(data.entities.osm.ways[inner].nodes, hole);
+  assert.equal(data.domain.osmMeta[`osm:way:${building.id}`].category, 'relation_part');
+  assert.equal(data.domain.osmMeta[`osm:relation:${relation.id}`].category, 'building');
+  assert.equal(data.domain.osmMeta[`osm:relation:${relation.id}`].properties['custom:flag'], 'courtyard');
+  assert.equal(data.render.entities[`osm:relation:${relation.id}`].style.color, '#123456');
+  assert.deepEqual(building.holes, [hole], 'serialization normalizes a clone, not the live input');
 
-  const restored = fromLayeredProject(data);
-  assert.ok(restored.relations.some((item) => item.id === relationId));
-  assert.deepEqual(
-    restored.features.find((feature) => feature.id === building.id).holes,
-    [],
-  );
-  assert.deepEqual(
-    restored.features.find((feature) => feature.id === inner.ref).nodes,
-    holeNodes,
-  );
+  const restored = validateProject(data);
+  assert.equal(restored.features.some((feature) => feature.holes?.length), false);
+  assert.equal(restored.relations.filter((item) => item.tags?.type === 'multipolygon').length, 1);
 });
 
 test('text exportPolicy is written from the feature instead of being forced', () => {
@@ -440,8 +435,13 @@ test('bridge and tunnel spans persist on a line Assembly and round-trip', () => 
   assert.deepEqual(assembly.parameters.spans, line.spans);
   assert.deepEqual(data.domain.osmMeta[`osm:way:${line.id}`].spans, []);
 
-  const restored = fromLayeredProject(data).features.find((feature) => feature.id === line.id);
+  const restoredProject = validateProject(data);
+  const restored = restoredProject.features.find((feature) => feature.id === line.id);
   assert.deepEqual(restored.spans, line.spans);
+  restored.spans.push({ id: 'span-2', kind: 'tunnel', level: -1, from: line.nodes[0], to: line.nodes[1] });
+  const resaved = JSON.parse(serializeProject(restoredProject));
+  assert.deepEqual(resaved.entities.ofmp.assemblies[line.id].parameters.spans, restored.spans);
+  assert.deepEqual(validateProject(resaved).features.find((feature) => feature.id === line.id).spans, restored.spans);
 });
 
 test('platform, turnout, building-group and scatter features expose assemblies', () => {

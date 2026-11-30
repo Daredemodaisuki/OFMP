@@ -468,11 +468,25 @@ export function renderAttributes(f, chosen, { project, edit }) {
   }
 
   const locked = lockedCategoryTags(objects, project);
+  const semanticKeys = new Set(fields.keys());
+  if (structureExtras) for (const key of STRUCTURE_TAG_KEYS) semanticKeys.add(key);
   const listBox = document.createElement('div');
   listBox.className = 'tag-list';
-  const makeRow = (key, value, { readOnly = false } = {}) => {
+  // A row only exists in the model once both its key and value are authored.
+  // Clean up abandoned custom rows, but never drop the row that is still being
+  // filled in, and never touch semantic / entity-determined columns.
+  const pruneIncomplete = (except = null) => {
+    for (const row of listBox.querySelectorAll('.tag-row[data-tag-custom]')) {
+      if (row === except) continue;
+      const key = row.querySelector('[data-tag-key]')?.value.trim();
+      const value = row.querySelector('[data-tag-value]')?.value.trim();
+      if (!key || !value) row.remove();
+    }
+  };
+  const makeRow = (key, value, { readOnly = false, custom = false } = {}) => {
     const row = document.createElement('div');
     row.className = readOnly ? 'tag-row tag-locked' : 'tag-row';
+    if (custom) row.dataset.tagCustom = '';
     const keyInput = document.createElement('input');
     keyInput.dataset.tagKey = '';
     keyInput.value = key;
@@ -501,37 +515,70 @@ export function renderAttributes(f, chosen, { project, edit }) {
         }
       }, '修改标签');
       currentKey = nextKey;
+      pruneIncomplete(row);
     };
-    keyInput.onchange = commit;
-    valueInput.onchange = commit;
+    // Switching from the key box to the value box must not discard a custom
+    // tag that is only half filled in. Wait until both sides have content.
+    keyInput.onchange = () => {
+      if (!keyInput.value.trim() || !valueInput.value.trim()) {
+        pruneIncomplete(row);
+        return;
+      }
+      commit();
+    };
+    valueInput.onchange = () => {
+      if (!keyInput.value.trim()) {
+        pruneIncomplete(row);
+        return;
+      }
+      commit();
+    };
     const remove = document.createElement('button');
     remove.type = 'button';
-    remove.dataset.tagRemove = '';
-    remove.textContent = '×';
-    remove.title = '删除标签';
-    remove.onclick = () => {
-      edit(() => {
-        for (const object of objects) removeFeatureTag(object, currentKey);
-      }, '删除标签');
-      row.remove();
-    };
+    if (custom) {
+      remove.dataset.tagRemove = '';
+      remove.textContent = '×';
+      remove.title = '删除标签';
+      remove.onclick = () => {
+        edit(() => {
+          for (const object of objects) removeFeatureTag(object, currentKey);
+        }, '删除标签');
+        row.remove();
+      };
+    } else {
+      remove.dataset.tagClear = '';
+      remove.textContent = '🗑';
+      remove.title = '删除值';
+      remove.onclick = () => {
+        const targetKey = keyInput.value.trim();
+        if (!targetKey) return;
+        edit(() => {
+          for (const object of objects) removeFeatureTag(object, targetKey);
+        }, '删除标签');
+        valueInput.value = '';
+      };
+    }
     row.append(keyInput, separator, valueInput, remove);
     return row;
   };
 
   for (const [key, value] of locked) listBox.append(makeRow(key, String(value), { readOnly: true }));
-  const keys = new Set();
-  // Keep the raw list a complete mirror of the semantic fields: a field that
-  // has no value yet still gets a `key =` row with an empty value.
-  for (const field of fields.values()) if (!locked.has(field.key)) keys.add(field.key);
-  if (structureExtras) for (const key of STRUCTURE_TAG_KEYS) keys.add(key);
-  for (const object of objects)
-    for (const key of Object.keys(object.properties || {}))
-      if (key !== 'name' && !locked.has(key)) keys.add(key);
-  for (const key of keys) {
+  // Semantic fields exist even before a value is authored. Show their keys in
+  // the tag list with an empty value so the raw view is a complete mirror.
+  for (const key of semanticKeys) {
+    if (locked.has(key)) continue;
     const values = objects.map((object) => readFeatureValue(object, key));
     const shared = values.length && values.every((value) => value === values[0]) ? values[0] : '';
     listBox.append(makeRow(key, shared));
+  }
+  const customKeys = new Set();
+  for (const object of objects)
+    for (const key of Object.keys(object.properties || {}))
+      if (key !== 'name' && !locked.has(key) && !semanticKeys.has(key)) customKeys.add(key);
+  for (const key of customKeys) {
+    const values = objects.map((object) => readFeatureValue(object, key));
+    const shared = values.length && values.every((value) => value === values[0]) ? values[0] : '';
+    listBox.append(makeRow(key, shared, { custom: true }));
   }
 
   const listPanel = document.createElement('div');
@@ -545,7 +592,8 @@ export function renderAttributes(f, chosen, { project, edit }) {
   add.title = '添加标签';
   add.setAttribute('aria-label', '添加标签');
   add.onclick = () => {
-    const row = makeRow('', '');
+    pruneIncomplete();
+    const row = makeRow('', '', { custom: true });
     listBox.append(row);
     row.querySelector('[data-tag-key]')?.focus();
   };

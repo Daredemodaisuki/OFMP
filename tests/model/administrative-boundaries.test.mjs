@@ -30,6 +30,8 @@ import {
   maintainAdministrativeBoundaries,
   primeAdministrativeTopology,
   isAdministrativePlace,
+  administrativePlaceMembers,
+  ADMIN_RELATION,
 } from "../../src/editor/model/administrative-boundaries.js";
 
 const line = (p, points, level = 8, extra = {}) =>
@@ -63,6 +65,33 @@ const square = (p) => [
     [0, 0],
   ]),
 ];
+
+test("administrative relation selection resolves every node member once", () => {
+  const p = createProject();
+  const owner = place(p, 10, 10, "主地名");
+  const centre = addFeature(p, "cafe", [{ x: 20, y: 20 }], { name: "行政中心" });
+  p.nodes["raw-node"] = { x: 30, y: 30 };
+  const relation = {
+    id: "admin-many-points",
+    type: "boundary",
+    tags: { type: "boundary", boundary: "administrative", admin_level: "8" },
+    extensions: { administrative: { placeId: owner.id } },
+    members: [
+      { type: "node", ref: owner.nodes[0], role: "label" },
+      { type: "node", ref: centre.nodes[0], role: "admin_centre" },
+      { type: "node", ref: "raw-node", role: "" },
+      { type: "node", ref: owner.nodes[0], role: "label" },
+    ],
+  };
+  const members = administrativePlaceMembers(p, relation);
+  assert.deepEqual(new Set(members.map((member) => member.nodeId)),
+    new Set([owner.nodes[0], centre.nodes[0], "raw-node"]));
+  assert.equal(members.filter((member) => member.nodeId === owner.nodes[0]).length, 1);
+  assert.equal(members.find((member) => member.nodeId === centre.nodes[0]).feature.id, centre.id);
+  assert.equal(members.find((member) => member.nodeId === "raw-node").feature, null);
+  assert.deepEqual(administrativePlaceMembers(p, { type: ADMIN_RELATION, a: owner.id, b: "edge" })
+    .map((member) => member.nodeId), [owner.nodes[0]]);
+});
 
 test("admin1–10 defaults and explicit overrides support custom text layers", () => {
   const p = createProject();

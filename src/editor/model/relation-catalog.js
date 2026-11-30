@@ -37,7 +37,7 @@ export const relationCategoryOf = (type) =>
   CATEGORY_BY_TYPE.get(type) || (type ? `relation_${type}` : 'relation_boundary');
 
 export const RELATION_DEFAULT_STYLES = Object.freeze({
-  relation_multipolygon: Object.freeze({ color: '#9c36b5' }),
+  relation_multipolygon: Object.freeze({ color: '#d67718' }),
   relation_boundary: Object.freeze({ color: '#8a5a8f', dashLength: 8, dashGap: 4, widthPx: 2 }),
   relation_route: Object.freeze({ color: '#d9480f', widthPx: 3 }),
   relation_restriction: Object.freeze({ color: '#c92a2a', iconSizePx: 18 }),

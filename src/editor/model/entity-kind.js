@@ -18,7 +18,7 @@ export const RELATION_KIND_LABELS = Object.freeze({
 });
 
 export const RELATION_KIND_COLORS = Object.freeze({
-  multipolygon: '#9c36b5',
+  multipolygon: '#d67718',
   boundary: '#8a5a8f',
   'administrative-boundary': '#8a5a8f',
   route: '#d9480f',

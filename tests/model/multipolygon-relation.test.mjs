@@ -14,6 +14,7 @@ import {
   appendRingWay,
   convertFeatureToMultipolygon,
   createMultipolygon,
+  migrateLegacyMultipolygonHoles,
   relationAreaFeature,
   updateMultipolygon,
   wayRingNodes,
@@ -196,6 +197,64 @@ test('appendRingWay adds a disjoint ring as a new outer', () => {
   const outer = appendRingWay(project, relation.id, square(30, 0, 20));
   assert.equal(roles(relation)[outer.id], 'outer');
   assert.equal(roles(relation)[area.id], 'outer');
+});
+
+test('legacy-hole migration is idempotent and leaves no-hole polygons alone', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  const plain = drawnArea(project, 'park', square(30, 0, 10));
+  const hole = square(5, 5, 5).map((point) => {
+    const id = crypto.randomUUID();
+    project.nodes[id] = point;
+    return id;
+  });
+  lake.holes = [hole];
+
+  assert.equal(migrateLegacyMultipolygonHoles(project), 1);
+  const relation = project.relations.find((item) => item.tags?.type === 'multipolygon');
+  assert.ok(relation);
+  assert.equal(relation.category, 'water');
+  assert.equal(lake.category, 'relation_part');
+  assert.equal(lake.holes.length, 0);
+  assert.equal(relation.members.filter((member) => member.role === 'inner').length, 1);
+  const after = JSON.stringify({ features: project.features, relations: project.relations });
+
+  assert.equal(migrateLegacyMultipolygonHoles(project), 0);
+  assert.equal(JSON.stringify({ features: project.features, relations: project.relations }), after);
+  assert.equal(project.relations.length, 1);
+  assert.equal(plain.category, 'park');
+});
+
+test('migration appends leftover legacy holes to an existing relation only once', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  const relation = createMultipolygon(project, [lake.id]);
+  const hole = square(5, 5, 5).map((point) => {
+    const id = crypto.randomUUID();
+    project.nodes[id] = point;
+    return id;
+  });
+  lake.holes = [hole];
+  assert.equal(migrateLegacyMultipolygonHoles(project), 1);
+  assert.equal(relation.members.filter((member) => member.role === 'inner').length, 1);
+  assert.equal(migrateLegacyMultipolygonHoles(project), 0);
+  assert.equal(relation.members.filter((member) => member.role === 'inner').length, 1);
+});
+
+test('multipolygon relation owns category, properties and authored appearance', () => {
+  const project = createProject();
+  const lake = drawnArea(project, 'water', square(0, 0, 20));
+  lake.properties = { 'custom:owner': 'city' };
+  lake.style = { color: '#123456' };
+  lake.display = { minZoom: 8 };
+  const relation = createMultipolygon(project, [lake.id]);
+  assert.equal(relation.category, 'water');
+  assert.deepEqual(relation.properties, { 'custom:owner': 'city' });
+  assert.deepEqual(relation.style, { color: '#123456' });
+  assert.deepEqual(relation.display, { minZoom: 8 });
+  assert.equal(lake.category, 'relation_part');
+  assert.deepEqual(lake.properties, {});
+  assert.deepEqual(lake.style, {});
 });
 
 test('appendInnerWay adds a real closed way as an inner ring', () => {
