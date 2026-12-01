@@ -7,7 +7,7 @@ const { createProject, addFeature } = await import('../../src/editor/model/model
 const { resolveField, freeTag, propertyFields } = await import(
   '../../src/editor/model/properties.js'
 );
-const { osmTagObject, read, write, remove } = await import('../../src/editor/entities/tag-keys.js');
+const { osmTagObject, domainBag, domainValueObject, read, readView, write, remove } = await import('../../src/editor/entities/tag-keys.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -41,7 +41,7 @@ test('read never consults the other map', () => {
   const project = createProject();
   const road = addFeature(project, 'street', points([0, 0], [10, 0]));
   const oneway = resolveField('street', 'oneway');
-  road.properties.oneway = 'yes';
+  write(road, { kind: 'properties', key: 'oneway' }, 'yes');
 
   // A tag field is read from tags only, so a stray view value cannot shadow it.
   assert.equal(read(road, oneway), 'no');
@@ -53,12 +53,13 @@ test('write routes domain fields to properties only', () => {
   const flow = resolveField('river', 'flow');
 
   write(river, flow, 'backward');
-  assert.equal(river.properties.flow, 'backward');
+  assert.equal(domainValueObject(domainBag(river)).flow, 'backward');
   assert.equal('flow' in osmTagObject(river.tags), false);
   assert.equal(read(river, flow), 'backward');
 
   remove(river, flow);
-  assert.equal('flow' in river.properties, false);
+  // The computed view always exposes declared fields; removal restores the default.
+  assert.equal(readView(river, flow), 'forward');
   assert.equal(read(river, flow), 'forward');
 });
 

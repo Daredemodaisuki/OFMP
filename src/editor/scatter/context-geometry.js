@@ -1,4 +1,4 @@
-import { osmTagObject } from "../entities/tag-keys.js";
+import { osmTagObject, domainBag, domainValueObject } from "../entities/tag-keys.js";
 import {
   pointInPolygon,
   polygonArea,
@@ -98,7 +98,7 @@ export const roadDirection = (f) =>
       : 0;
 export function buildingUse(f) {
   if (f.hostUse) return f.hostUse;
-  const t = { ...osmTagObject(f.tags), ...f.properties },
+  const t = { ...osmTagObject(f.tags), ...domainValueObject(domainBag(f)) },
     b =
       t.building ||
       { house: "house", apartments: "apartments", warehouse: "warehouse" }[

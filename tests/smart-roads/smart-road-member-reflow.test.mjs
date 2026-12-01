@@ -156,7 +156,6 @@ test('opening a legacy undivided smart road preserves the profile and removes du
   const source = smartRoad(project, [{ x: 0, y: 0 }, { x: 100, y: 0 }]);
   const member = forwardMember(project, source);
   source.extensions.smartRoad.mode = 'undivided';
-  delete source.properties.oneway;
   validateProject(project);
   assert.equal(source.extensions.smartRoad.mode, 'undivided');
   assert.equal(source.extensions.smartRoad.enabled, true);

@@ -210,7 +210,7 @@ import {
   connectRoads,
   pointFeatureAtNode,
 } from './editor/model/model.js';
-import { serializeProject } from './editor/model/layered-schema.js';
+import { serializeProject, stripLegacySnapshotTags } from './editor/model/layered-schema.js';
 import { drawing, exportSVG, esc, featureStyle, lineWidth, usesScreenWidth } from './editor/render/render.js';
 import { prepareCameraScene, updateRetainedScene, updateSVGContents, hasRenderedLabel, renderedLabels } from './editor/render/retained-scene.js';
 import { CameraRenderer } from './editor/render/camera-client.js';
@@ -9576,7 +9576,7 @@ advanced = installAdvanced({
   },
   clearIssueFocus: () => { issueFocus = null; render(); },
   restoreSnapshot: (data, label) => {
-    const restored = validateProject(JSON.parse(data));
+    const restored = validateProject(stripLegacySnapshotTags(JSON.parse(data)));
     if (restored.id !== project.id) throw Error('快照属于其他项目');
     edit(() => {
       project = restored;

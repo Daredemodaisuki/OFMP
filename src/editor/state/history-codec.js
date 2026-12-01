@@ -2,7 +2,7 @@ import { allNodes } from "../geometry/rings.js";
 import { styleContext, restoreStyleContext } from "../model/style-context.js";
 import { HistoryAssetStore, assetDigest } from './history-asset-store.js';
 import { normalizePlanetRoadMetrics } from '../../planet/road-metrics.js';
-import { osmTagObject } from '../entities/tag-keys.js';
+import { domainBag, domainValueObject, osmTagObject, stripLegacyOsmPrefix } from '../entities/tag-keys.js';
 import { toLayeredProject } from '../model/layered-schema.js';
 import { isRuntimeProject, runtimeProject } from '../runtime/runtime-project.js';
 import { materializeFeatures } from '../runtime/feature-adapter.js';
@@ -152,10 +152,15 @@ export class HistoryCodec {
           for (const id of ring) nodes[id] = projectNodes[id];
         // Restoration appends immutable node-id chains after the metadata.
         // Canonicalize that order here too; otherwise the first undo creates
-        // another multi-megabyte asset for identical source geometry.
+        // another multi-megabyte asset for identical source geometry. Tags are
+        // stored in the live raw shape so re-adopting the source cannot double a
+        // prefix, and the domain bag keeps editor-only values.
         const { nodes: chain, holes, ...metadata } = f;
+        const bag = domainValueObject(domainBag(f) || {});
         const source = {
           ...metadata,
+          ...(f.tags ? { tags: this.layered ? osmTagObject(f.tags) : f.tags } : {}),
+          ...(Object.keys(bag).length ? { properties: bag } : {}),
           nodes: chain,
           ...(holes ? { holes } : {}),
         };
@@ -294,7 +299,8 @@ export class HistoryCodec {
               // writer; this keeps the compact chain budget below the
               // session-history threshold without changing restored data.
               ...(f.style?{style:config(f.style,128)}:{}),
-              ...(f.properties?{properties:config(f.properties,128)}:{}),
+              // Snapshots store the domain bag, never the computed view.
+              ...((bag)=>Object.keys(bag).length?{properties:config(bag,128)}:{})(domainValueObject(domainBag(f))),
               ...(f.extensions?{extensions:config(f.extensions,512)}:{}),
             },
       ),
@@ -324,6 +330,9 @@ export class HistoryCodec {
       },
     };
     const { features, ...header } = compact;
+    // Mark the new, fully raw shape. States captured before this marker keep
+    // the old runtime namespace and are migrated once on restore.
+    if (this.layered) header.__ofmpTagShape = 'raw';
     const serialized = new WeakMap();
     const records = features.map(feature => {
       const raw = fast && previous.serialized.get(feature) || pack(feature);
@@ -454,6 +463,9 @@ export class HistoryCodec {
 
   restore(data) {
     const project = JSON.parse(this.expand(data));
+    // Internal capture marker: never expose it on a restored project.
+    const rawTags = project.__ofmpTagShape === 'raw';
+    delete project.__ofmpTagShape;
     if (project.nodes?.__ofmp_node_blocks)
       project.nodes = this.restoreNodes(project.nodes.__ofmp_node_blocks);
     const context = project.extensions?.__ofmpStyleContext;
@@ -475,7 +487,17 @@ export class HistoryCodec {
       normalizePlanetRoadMetrics(project);
     }
     if (!this.layered) return project;
-    const runtime = runtimeProject(toLayeredProject(project));
+    const layered = toLayeredProject(project);
+    // Pre-C states kept relation and planet-atlas tags in the old runtime
+    // namespace; the projection above may have preserved them once the wrappers
+    // became identity. New states carry the raw marker and skip this.
+    if (!rawTags) {
+      for (const relation of Object.values(layered.entities?.osm?.relations || {}))
+        stripLegacyOsmPrefix(relation.tags);
+      for (const feature of Object.values(layered.extensions?.planetAtlas?.features || {}))
+        stripLegacyOsmPrefix(feature.tags);
+    }
+    const runtime = runtimeProject(layered);
     if ((project.features || []).some((feature) => feature?.extensions?.svgSource))
       this.primeSvgCache(runtime, project.features);
     return runtime;

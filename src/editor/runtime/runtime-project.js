@@ -1,5 +1,5 @@
 import { materializeFeatures, replaceFeatures } from './feature-adapter.js';
-import { isCanonicalOsmTags, osmTagObject, runtimeOsmTags } from '../entities/tag-keys.js';
+import { osmTagObject } from '../entities/tag-keys.js';
 
 const clone = (value) => (value === undefined ? undefined : structuredClone(value));
 const hasKeys = (value) => value && Object.keys(value).length > 0;
@@ -11,26 +11,9 @@ const defineAlias = (target, key, get, set, enumerable = true) => {
 const hidden = (target, key, value) =>
   Object.defineProperty(target, key, { value, enumerable: false, writable: true, configurable: true });
 
-const canonicalizeTags = (owner) => {
-  if (owner?.tags) owner.tags = runtimeOsmTags(owner.tags);
-};
-
-// File data always stores raw OSM keys; the live layers use the current runtime
-// namespace. Convert once on load so every binder and field accessor sees the
-// same shape.
-function canonicalizeRuntimeTags(data) {
-  for (const node of Object.values(data.entities?.osm?.nodes || {})) canonicalizeTags(node);
-  for (const way of Object.values(data.entities?.osm?.ways || {})) canonicalizeTags(way);
-  for (const relation of Object.values(data.entities?.osm?.relations || {})) canonicalizeTags(relation);
-  for (const meta of Object.values(data.domain?.osmMeta || {})) canonicalizeTags(meta);
-  for (const meta of Object.values(data.domain?.ofmpMeta || {})) canonicalizeTags(meta);
-  // The planet atlas is a second entity store outside `entities`/`domain`.
-  // Keep it runtime-shaped in memory; the writer strips it back to file shape.
-  for (const record of Object.values(data.extensions?.planetAtlas?.features || {}))
-    if (record?.tags && !isCanonicalOsmTags(record.tags))
-      record.tags = runtimeOsmTags(record.tags);
-}
-
+// File data and the live layers share raw OSM keys, so loading a validated
+// file needs no tag conversion. Pre-C snapshot/history prefixes are removed by
+// their own restore boundaries before they reach this function.
 function relationRecords(data) {
   const records = [];
   for (const [id, relation] of Object.entries(data.entities?.osm?.relations || {})) {
@@ -75,7 +58,6 @@ function guideGroups(data) {
  * editor while subsystems migrate to EntityRef access.
  */
 export function runtimeProject(data, { normalizeRender = false } = {}) {
-  canonicalizeRuntimeTags(data);
   const extensions = clone(data.extensions || {});
   const guides = guideGroups(data);
   if (Object.keys(guides).length) extensions.engineeringGuides = guides;

@@ -3,6 +3,9 @@ import { isRail } from './catalog.js';
 import { syncSmartRoadProperty } from '../../smart-roads/model/member-properties.js';
 import { adminLevel, isAdministrativePlace } from './administrative-semantics.js';
 import {
+  domainBag,
+  ensureDomainBag,
+  domainValueEntries,
   osmTagObject,
   osmTagMap,
   replaceDomainValues,
@@ -16,7 +19,6 @@ import {
   allPropertyFields,
   categorySemantics,
   propertyFields,
-  freeTag,
   hasBuiltInSemantics,
 } from './field-schema.js';
 
@@ -37,24 +39,26 @@ const viewField = (key, defaultValue) => ({ kind: 'properties', key, defaultValu
 /**
  * Build the persisted OSM view of a feature record.
  *
- * `tags` is the only authority for OSM semantics. `properties` is a typed view:
- * only fields declared by the current category may add, update or remove a tag.
- * Values left behind by another layer stay in `domainProperties`, so switching
- * layers can never project them back into OSM tags.
+ * `tags` is the only authority for OSM semantics. The domain bag only carries
+ * editor-only fields and explicit clears; stale mirrors from older files never
+ * overwrite a tag. `legacyViewWins` restores the pre-3.0 behaviour for detached
+ * file-shaped records (tools, clipboard, flat legacy files) whose view may be
+ * the only copy of an authored value.
  *
  * A field at its default value means "tag omitted", but an existing tag whose
  * value already equals the field value is kept, so imported data is not
  * rewritten by merely opening a file.
  */
-export function osmViewOf(record) {
-  // Input tags are runtime-shaped. Copy before projecting: this function must
-  // never mutate the live feature, and the returned tags must stay file-shaped.
+export function osmViewOf(record, { legacyViewWins = false } = {}) {
+  // Input tags use the live raw shape. Copy before projecting: this function
+  // must never mutate the live feature, and the returned tags are persisted
+  // in the same raw shape.
   const runtimeTags = { ...(record.tags || {}) };
   const map = osmTagMap(runtimeTags);
   const domainProperties = {};
   const fixed = categorySemantics(record.category);
   const fields = new Map(propertyFields(record.category).map((field) => [field.key, field]));
-  for (const [key, value] of Object.entries(record.properties || {})) {
+  for (const [key, value] of Object.entries(domainBag(record) || {})) {
     const field = fields.get(key);
     // Domain fields and editor-only keys never become OSM tags.
     if (!field || field.kind !== 'tag') {
@@ -64,12 +68,19 @@ export function osmViewOf(record) {
     const sameAsDefault =
       value === field.defaultValue || String(value) === String(field.defaultValue);
     const omitted = value === '' || value == null || sameAsDefault;
-    if (!omitted) map.set(key, tagValue(value));
-    else {
+    if (!omitted) {
+      // Tags are authoritative in the live runtime. A legacy flat view may be
+      // the only copy, so fill a missing tag; `legacyViewWins` also lets the
+      // view override a stale tag for detached records.
+      if (legacyViewWins || !map.has(key)) map.set(key, tagValue(value));
+    } else if (legacyViewWins) {
       if (map.has(key) && String(map.get(key)) !== String(value)) map.delete(key);
       // An explicit clear is authoring state, not a tag, and must survive a
       // reload instead of being replaced by the field default.
       if (!sameAsDefault) domainProperties[key] = value;
+    } else if (!sameAsDefault && !map.has(key)) {
+      // A clear only survives when it is the authoritative state; a tag wins.
+      domainProperties[key] = value == null ? '' : value;
     }
   }
   for (const [key, value] of Object.entries(fixed)) map.set(key, tagValue(value));
@@ -89,6 +100,71 @@ export function osmViewOf(record) {
   return { tags: osmTagObject(runtimeTags), domainProperties };
 }
 
+/**
+ * Read-only aggregate view of a feature.
+ *
+ * This is the transient replacement for the old materialized `properties` bag:
+ * declared fields fall back to their defaults, tag fields read `tags`, domain
+ * fields read the domain bag, and an explicit clear stays visible as the
+ * authored empty value. It must never be used as storage.
+ */
+export function propertyView(feature) {
+  const view = {};
+  const bag = domainBag(feature);
+  if (bag) for (const [key, value] of domainValueEntries(bag)) view[key] = value;
+  if (!feature?.category) return view;
+  for (const [key, value] of Object.entries(categorySemantics(feature.category))) {
+    if (key === 'building' && isBuildingPolygon(feature)) continue;
+    view[key] = read(feature, tagField(key)) ?? value;
+  }
+  for (const field of propertyFields(feature.category)) view[field.key] = readView(feature, field);
+  return view;
+}
+
+/**
+ * Apply the flat-legacy view once: for a pre-v6 flat file the authored value
+ * may live only in `properties`, so a present view value wins over a stale tag.
+ * Default-equal imported tags are kept, matching the old save projection.
+ */
+export function promoteLegacyView(feature) {
+  const bag = domainBag(feature);
+  if (!bag) return feature;
+  for (const field of propertyFields(feature.category)) {
+    if (field.kind !== 'tag' || !Object.hasOwn(bag, field.key)) continue;
+    const value = bag[field.key];
+    const fallback = field.defaultValue;
+    const sameAsDefault = value === fallback || String(value) === String(fallback);
+    if (!sameAsDefault) {
+      // Non-default values go to tags; an empty value becomes an explicit clear.
+      write(feature, field, value);
+      continue;
+    }
+    if (has(feature, field) && String(read(feature, field)) !== String(value))
+      remove(feature, field);
+    else remove(feature, viewField(field.key));
+  }
+  return feature;
+}
+
+/**
+ * Apply a raw field view to a feature.
+ *
+ * Authoring operations that used to copy the whole `properties` bag use this
+ * instead, so tag values reach `tags` and editor values reach the domain bag.
+ */
+export function applyPropertyView(feature, view) {
+  const fields = propertyFields(feature.category);
+  const declared = new Set(fields.map((field) => field.key));
+  const extras = {};
+  for (const [key, value] of Object.entries(view || {}))
+    if (!declared.has(key)) extras[key] = value;
+  replaceDomainValues(ensureDomainBag(feature), extras);
+  for (const field of fields) {
+    const value = view && Object.hasOwn(view, field.key) ? view[field.key] : field.defaultValue;
+    write(feature, field, value);
+  }
+}
+
 const propertyDefaults = new Map();
 const labelTemplates = new Map(LABEL_TYPES.map((item) => [`label_${item.id}`, item]));
 const defaultLabelTemplate = LABEL_TYPES.find((item) => item.id === LABEL_DEFAULT_PLACE);
@@ -99,11 +175,11 @@ const isBuildingPolygon = (f) =>
     ['house', 'apartments', 'warehouse'].includes(f.category));
 
 export function ensureProperties(f) {
-  f.properties ??= {};
+  const bag = ensureDomainBag(f);
   // Multipolygon member geometry is untyped; do not synthesize editable
   // business defaults on the internal member layer.
   if (f.category === 'relation_part') {
-    replaceDomainValues(f.properties, {});
+    replaceDomainValues(bag, {});
     return f;
   }
   // Each railway path represents one alignment. Legacy road controls and
@@ -120,34 +196,36 @@ export function ensureProperties(f) {
     };
     if (hasBuiltInSemantics(f.category)) propertyDefaults.set(f.category, defaults);
   }
-  for (const [key, value] of defaults.fixed) {
-    const keepView = !(key === 'building' && isBuildingPolygon(f));
-    if (keepView && !has(f, tagField(key))) write(f, viewField(key), value);
-    else if (keepView || has(f, tagField(key))) write(f, tagField(key), value);
-  }
-  // Building type is represented by the selected OSM layer. Keep it in tags
-  // for import/export, never as an editable property field.
-  if (isBuildingPolygon(f)) remove(f, viewField('building'));
+  if (f.tags)
+    for (const [key, value] of defaults.fixed) {
+      // Building type is represented by the selected OSM layer. Keep it in tags
+      // for import/export, never as an editable property field.
+      const keepTag = !(key === 'building' && isBuildingPolygon(f)) || has(f, tagField(key));
+      if (keepTag) write(f, tagField(key), value);
+    }
   if (isAdministrativePlace(f) && !has(f, viewField('admin_level')))
     write(f, viewField('admin_level'), String(adminLevel(f)));
-  for (const field of defaults.fields)
-    if (!has(f, viewField(field.key))) write(f, viewField(field.key), read(f, field));
-  // Tag fields are the OSM authority. Mirror the effective authored value into
-  // tags so a freshly created feature (whose remembered defaults live only in
-  // the view) reads back correctly through `read()`. Default-equal imported
-  // tags are kept as-is, so opening a file never rewrites them.
+  // One-time migration from the pre-3.0 materialized view: a tag value may
+  // still live only in the domain bag. Promote it once; a stale mirror never
+  // shadows a tag that already exists.
   for (const field of defaults.fields) {
     if (field.kind !== 'tag' || !f.tags) continue;
-    const value = readView(f, field);
-    if (value === '' || value == null || String(value) === String(field.defaultValue)) {
-      if (has(f, field) && String(read(f, field)) !== String(value ?? '')) write(f, field, value);
-    } else write(f, field, value);
+    const authored = readView(f, viewField(field.key));
+    if (authored === undefined) continue;
+    const sameAsDefault =
+      authored === field.defaultValue || String(authored) === String(field.defaultValue);
+    if (sameAsDefault || has(f, field)) remove(f, viewField(field.key));
+    else write(f, field, authored);
   }
   // Legacy roundabouts stored the free `junction` tag only in the properties
   // view. Promote it once so tag readers (fill snapshot, render) keep working
   // after the move to strict tag access.
-  if (f.tags && readView(f, freeTag('junction')) === 'roundabout' && !has(f, tagField('junction')))
-    write(f, tagField('junction'), 'roundabout');
+  const legacyJunction = readView(f, viewField('junction'));
+  if (legacyJunction !== undefined) {
+    if (f.tags && legacyJunction === 'roundabout' && !has(f, tagField('junction')))
+      write(f, tagField('junction'), 'roundabout');
+    remove(f, viewField('junction'));
+  }
   if (f.category.startsWith('label_')) {
     const template = labelTemplates.get(f.category) || defaultLabelTemplate;
     write(f, viewField('place'), template.place || template.id);

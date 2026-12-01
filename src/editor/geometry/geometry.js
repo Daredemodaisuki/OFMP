@@ -5,12 +5,12 @@ import { rings, allNodes } from './rings.js';
 import { materializeSVG } from '../import/svg-source.js';
 import { detachNode, remapNodes, splitSpans } from './bridges.js';
 import { category, uid, intersection } from '../model/model.js';
-import { replaceDomainValues, read, write } from '../entities/tag-keys.js';
+import { read, write } from '../entities/tag-keys.js';
 
 const ONEWAY = { kind: 'tag', key: 'oneway', defaultValue: 'no' };
 const FLOW = { kind: 'properties', key: 'flow', defaultValue: 'forward' };
 import { isRoad, isRail } from '../model/catalog.js';
-import { reverseDirection } from '../model/properties.js';
+import { reverseDirection, applyPropertyView, propertyView } from '../model/properties.js';
 import { localSnapWindows, spatialIndex } from './spatial-index.js';
 import { insertSmartRoadMemberNode, reflowSmartRoadMembers, syncSmartRoadTopology } from '../../smart-roads/model/member-reflow.js';
 import { suppressSmartMember, splitSmartMember } from '../../smart-roads/model/smart-member.js';
@@ -273,6 +273,7 @@ export function splitLineAt(p, f, nodeId) {
     throw Error('请选择线路中间的节点');
   const original = structuredClone(f);
   let other = structuredClone(f);
+  other.properties = propertyView(f);
   other.id = uid();
   other.nodes = f.nodes.slice(i);
   f.nodes = f.nodes.slice(0, i + 1);
@@ -338,6 +339,10 @@ export function mergeLines(p, a, b) {
   if (a.geometry !== 'line' || b.geometry !== 'line') throw Error('只能合并两条线路');
   let x = structuredClone(a),
     y = structuredClone(b);
+  // Clones bypass the live handle's computed property view; materialize the
+  // domain bag explicitly so editor-only values survive the merge.
+  x.properties = propertyView(a);
+  y.properties = propertyView(b);
   const same = (u, v) => Math.hypot(p.nodes[u].x - p.nodes[v].x, p.nodes[u].y - p.nodes[v].y) < 1e-6;
   const orientForMerge = (feature) => {
     reverseDirection(feature);
@@ -366,7 +371,7 @@ export function mergeLines(p, a, b) {
   a.nodes = [...x.nodes, ...y.nodes.slice(1)];
   if(x.extensions?.administrativeManualEnds||y.extensions?.administrativeManualEnds)
     a.extensions={...a.extensions,administrativeManualEnds:{...(x.extensions?.administrativeManualEnds?.start?{start:true}:{}),...(y.extensions?.administrativeManualEnds?.end?{end:true}:{})}};
-  replaceDomainValues((a.properties ??= {}), x.properties);
+  applyPropertyView(a, propertyView(x));
   a.spans = [...(x.spans || []), ...(y.spans || [])];
   for (const f of p.features) remapNodes(f, new Map([[discarded, joint]]));
   for (const r of p.relations)

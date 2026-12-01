@@ -1,7 +1,6 @@
 import { isTextFeature } from '../model/catalog.js';
-import { ensureProperties, osmViewOf } from '../model/properties.js';
+import { ensureProperties, osmViewOf, propertyView } from '../model/properties.js';
 import {
-  isCanonicalOsmTags,
   osmTagMap,
   osmTagObject,
   read,
@@ -36,6 +35,26 @@ const define = (target, key, get, set) => {
 };
 const hidden = (target, key, value) =>
   Object.defineProperty(target, key, { value, enumerable: false, writable: true, configurable: true });
+// The domain bag is the only writable storage behind the computed `properties`
+// view. Keep it non-enumerable so cloning/saving a handle never persists it.
+const bindDomainBag = (feature, domain) =>
+  Object.defineProperty(feature, '__domainBag', {
+    get: () => domain.properties,
+    enumerable: false,
+    configurable: true,
+  });
+// A handle is a live view, not a record: `properties` is no longer stored as an
+// accessor. JSON serialization still materializes the computed view so saved,
+// compared and copied shapes keep every editor-only value. `structuredClone`
+// bypasses `toJSON`, so detaching boundaries call `propertyView()` explicitly.
+const bindJsonView = (feature) =>
+  Object.defineProperty(feature, 'toJSON', {
+    value() {
+      return { ...this, properties: propertyView(this) };
+    },
+    enumerable: false,
+    configurable: true,
+  });
 
 // Bindings start with only a style slot so "no authored appearance" stays
 // distinguishable from "empty appearance" on freshly created features.
@@ -109,6 +128,7 @@ function bindWay(project, ref) {
   const assembly = project.entities?.ofmp?.assemblies?.[parsed.id];
   const spanOwner = assembly?.kind === 'line' ? (assembly.parameters ??= {}) : domain;
   const feature = {};
+  bindDomainBag(feature, domain);
   define(feature, 'id', () => entity.id);
   define(feature, 'geometry', () => domain.geometry || 'line', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
@@ -121,12 +141,12 @@ function bindWay(project, ref) {
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
   bindOsmTags(feature, entity.tags, domain);
   define(feature, 'name', () => domain.displayName ?? read(feature, freeTag('name')) ?? '', (value) => { domain.displayName = value; });
-  define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'spans', () => (spanOwner.spans ??= []), (value) => { spanOwner.spans = value || []; });
   define(feature, 'routeMembers', () => (domain.routeMembers ??= []), (value) => { domain.routeMembers = value || []; });
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
   bindExtras(feature, domain);
+  bindJsonView(feature);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -142,6 +162,7 @@ function bindPoint(project, ref) {
   domain.properties ??= structuredClone(domain.domainProperties || {});
   const nodes = [parsed.id];
   const feature = {};
+  bindDomainBag(feature, domain);
   define(feature, 'id', () => domain.featureId, (value) => { domain.featureId = value; });
   define(feature, 'geometry', () => domain.geometry || 'point', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
@@ -164,12 +185,12 @@ function bindPoint(project, ref) {
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
   bindOsmTags(feature, domain.tags, domain);
   define(feature, 'name', () => domain.displayName ?? read(feature, freeTag('name')) ?? '', (value) => { domain.displayName = value; });
-  define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'spans', () => [], () => {});
   define(feature, 'routeMembers', () => [], () => {});
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
   bindExtras(feature, domain);
+  bindJsonView(feature);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -190,6 +211,7 @@ function bindText(project, ref) {
   const nodeId = anchorNode(project, entity);
   const nodes = nodeId ? [nodeId] : [];
   const feature = {};
+  bindDomainBag(feature, domain);
   define(feature, 'id', () => entity.id);
   define(feature, 'geometry', () => domain.geometry || 'point', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
@@ -204,7 +226,6 @@ function bindText(project, ref) {
     domain.displayName = value;
     entity.text = value;
   });
-  define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'level', () => domain.level ?? 0, (value) => { domain.level = value; });
   define(feature, 'structure', () => domain.structure ?? 'ground', (value) => { domain.structure = value; });
   define(feature, 'spans', () => [], () => {});
@@ -212,6 +233,7 @@ function bindText(project, ref) {
   define(feature, 'extensions', () => (domain.extensions ??= {}), (value) => { domain.extensions = value || {}; });
   bindRender(feature, ensureRender(project, ref));
   bindExtras(feature, domain);
+  bindJsonView(feature);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -243,6 +265,7 @@ function bindAssembly(project, ref) {
   domain.properties ??= {};
   domain.tags ??= {};
   const feature = {};
+  bindDomainBag(feature, domain);
   define(feature, 'id', () => entity.id);
   define(feature, 'geometry', () => domain.geometry || 'line', (value) => { domain.geometry = value; });
   define(feature, 'category', () => domain.category, (value) => { domain.category = value; });
@@ -252,7 +275,6 @@ function bindAssembly(project, ref) {
   define(feature, 'osm', () => null, () => {});
   define(feature, 'tags', () => domain.tags, (value) => { domain.tags = value || {}; });
   define(feature, 'name', () => domain.displayName ?? read(feature, freeTag('name')) ?? '', (value) => { domain.displayName = value; });
-  define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'level', () => domain.level ?? 0, (value) => { domain.level = value; });
   define(feature, 'structure', () => domain.structure ?? 'ground', (value) => { domain.structure = value; });
   define(feature, 'spans', () => (domain.spans ??= []), (value) => { domain.spans = value || []; });
@@ -270,6 +292,7 @@ function bindAssembly(project, ref) {
   });
   bindRender(feature, ensureRender(project, ref));
   bindExtras(feature, domain);
+  bindJsonView(feature);
   ensureProperties(feature);
   hidden(feature, '__ref', ref);
   return feature;
@@ -296,8 +319,12 @@ export function cloneFeature(project, feature, { id } = {}) {
   const record = structuredClone(feature);
   delete record.__ref;
   record.id = id ?? crypto.randomUUID();
-  // Detached records are file-shaped; live handles remain the only runtime-shaped
-  // features. Callers may freely mutate the clone or feed it back into adoptFeature.
+  // The computed view is not stored on the handle, so materialize it for the
+  // detached record; otherwise its editor-only values would be lost.
+  record.properties = propertyView(feature);
+  // Detached records are plain snapshots; live handles remain the only values
+  // backed by the three storage layers. Callers may freely mutate the clone or
+  // feed it back into adoptFeature.
   if (record.tags) record.tags = osmTagObject(record.tags);
   return record;
 }
@@ -452,17 +479,19 @@ export function adoptFeature(project, record, { invalidate = true, siblings = nu
   const id = record.id;
   if (!id) throw Error('新要素缺少 id');
   const geometry = record.geometry || 'line';
-  // `record` is file-shaped (tools, clipboard, import, or a detached clone).
-  // Project through runtime keys, then convert the file-shaped projection back
-  // before writing it into the live layers.
-  const runtimeTags =
-    record.__runtimeTags || isCanonicalOsmTags(record.tags)
-      ? record.tags
-      : runtimeOsmTags(record.tags);
-  const { tags: fileTags, domainProperties } = osmViewOf({
-    ...record,
-    tags: runtimeTags,
-  });
+  // `record` is a plain input (tools, clipboard, import, or a detached clone).
+  // The marker distinguishes an attached runtime record, whose domain bag is
+  // authoritative, from file/tool input where `properties` may be the only
+  // copy of an authored value. Tag keys are raw in both cases.
+  const runtimeShaped = record.__runtimeTags === true;
+  const runtimeTags = runtimeShaped ? record.tags || {} : runtimeOsmTags(record.tags || {});
+  const { tags: fileTags, domainProperties } = osmViewOf(
+    {
+      ...record,
+      tags: runtimeTags,
+    },
+    { legacyViewWins: !runtimeShaped },
+  );
   const tags = runtimeOsmTags(fileTags);
   const extraFields = extraOf(record);
   const extraEntry = hasKeys(extraFields) ? { extra: structuredClone(extraFields) } : {};

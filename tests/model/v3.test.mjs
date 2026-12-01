@@ -1,5 +1,5 @@
 import { resolvedStyle, resolvedTextStyle } from '../../src/editor/model/style-resolver.js';
-import { setProperty } from '../../src/editor/model/properties.js';
+import { propertyView, setProperty } from '../../src/editor/model/properties.js';
 import { createProject } from "../fixtures/ordinary-project.mjs";
 import { webcrypto } from 'node:crypto';
 import { test } from 'node:test';
@@ -26,10 +26,10 @@ function road() {
 test('new roads default to two-way and explicit unset survives loading', () => {
   const p = createProject();
   const a = addFeature(p, 'motorway', pts([0, 0], [100, 0]));
-  assert.equal(a.properties.oneway, 'no');
-  a.properties.oneway = '';
+  assert.equal(propertyView(a).oneway, 'no');
+  setProperty(a, 'oneway', '');
   assert.deepEqual(arrowLayout(p, a, 1), []);
-  assert.equal(validateProject(structuredClone(p)).features[0].properties.oneway, '');
+  assert.equal(propertyView(validateProject(JSON.parse(JSON.stringify(p))).features[0]).oneway, '');
 });
 test('catalog includes major roads, every link tier, special roads and OSM residential alias', () => {
   for (const id of [
@@ -222,10 +222,10 @@ test('SVG px, mm, viewBox, full width and height calibration are distinct and co
 test('education and rail/metro stations retain their semantic fields and station symbols', () => {
   const p = createProject();
   const land = addFeature(p, 'education', pts([0, 0], [100, 0], [100, 100]));
-  assert.equal(land.properties.education, 'school');
+  assert.equal(propertyView(land).education, 'school');
   for (const type of ['rail_station', 'metro_station']) {
     const f = addFeature(p, type, pts([50, 50]));
-    assert.equal(f.properties.station, type==='metro_station'?'subway':'station');
+    assert.equal(propertyView(f).station, type==='metro_station'?'subway':'station');
     assert.match(drawing(p), new RegExp('data-map-symbol="' + type + '"'));
   }
   validateProject(p);

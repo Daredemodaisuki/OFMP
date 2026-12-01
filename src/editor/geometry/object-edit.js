@@ -2,11 +2,11 @@ import { allNodes } from './rings.js';
 import { copySmartRelationships, pasteSmartRelationships } from '../../smart-roads/model/clipboard.js';
 import { materializeSVG } from '../import/svg-source.js';
 import { uid, category, removeFeature, removeFeatures } from '../model/model.js';
-import { ensureProperties, propertyFields } from '../model/properties.js';
+import { ensureProperties, propertyFields, applyPropertyView, propertyView } from '../model/properties.js';
 import { isRail, isRoad, osmHighway, defaultLevel } from '../model/catalog.js';
 import { lockNewRailway } from '../model/railway-lock.js';
 import { remapNodes } from './bridges.js';
-import { osmTagMap, osmTagObject, replaceDomainValues, read, write } from '../entities/tag-keys.js';
+import { osmTagMap, osmTagObject, read, write } from '../entities/tag-keys.js';
 import { freeTag } from '../model/field-schema.js';
 import {
   persistentSmartPart,
@@ -244,6 +244,9 @@ const isMultipolygon = (relation) =>
 // paste never doubles the namespace.
 const clipboardFeature = (feature) => {
   const copy = structuredClone(feature);
+  // Live handles no longer expose `properties`; the clipboard is file-shaped
+  // and must carry the computed view explicitly.
+  if (feature.__ref) copy.properties = propertyView(feature);
   if (copy.tags) copy.tags = osmTagObject(copy.tags);
   return copy;
 };
@@ -506,7 +509,7 @@ export function transferObjects(
   const promoted = [];
   for (const f of objects) {
     const wasRailway = f.geometry === 'line' && isRail(f.category);
-    const priorProperties = structuredClone(f.properties || {}),
+    const priorProperties = structuredClone(propertyView(f)),
       priorLevel = f.level,
       priorStructure = f.structure,
       wasClosedArea = f.geometry === 'polygon' && !f.openPath,
@@ -537,7 +540,7 @@ export function transferObjects(
         .map(({ key, defaultValue }) => [key, defaultValue]));
       const side = nextDrivingSide(p);
       if (side) defaults.driving_side = side;
-      replaceDomainValues((f.properties ??= {}), {
+      applyPropertyView(f, {
         ...priorProperties,
         ...defaults,
         ...structuredClone(rememberedTarget.properties || {}),
@@ -550,7 +553,7 @@ export function transferObjects(
       }
       if (!rememberedTarget.explicitCaps) f.style.startCap = f.style.endCap = 'round';
     } else if (preserveAttributes) {
-      replaceDomainValues((f.properties ??= {}), {
+      applyPropertyView(f, {
         ...structuredClone(rememberedTarget.properties || {}),
         ...priorProperties,
       });

@@ -6,7 +6,7 @@ import { crossSection } from '../geometry/cross-section.js';
 import { smartMemberPart } from './smart-member.js';
 import { reflowSmartRoadMembers } from './member-reflow.js';
 import { connectSmartRoadCrossings } from './smart-topology.js';
-import { osmTagObject, replaceOsmTags, read, write } from '../../editor/entities/tag-keys.js';
+import { osmTagObject, replaceOsmTags, read, readView, write } from '../../editor/entities/tag-keys.js';
 import { resolveField } from '../../editor/model/properties.js';
 
 const DRIVING_SIDE = { kind: 'tag', key: 'driving_side' };
@@ -318,11 +318,17 @@ export function syncDetachedRoadParts(project, feature, children = null) {
     const groundFrontage =
       band.role !== 'main' && band.id !== 'median' && roadProfile(feature).sideStructure === 'ground';
     if (inherited(source, 'category')) {
+      // Category inheritance rewrites the whole tag set. A member with a
+      // manually overridden direction must keep that author value.
+      const direction = inherited(source, 'direction')
+        ? undefined
+        : readView(child, onewayField(child));
       child.category = band.category;
       replaceOsmTags(
         (child.tags ??= {}),
         band.role === 'main' ? osmTagObject(feature.tags) : { ...category(band.category).osm },
       );
+      if (direction !== undefined) write(child, onewayField(child), direction);
     }
     syncRoadPartWidth(child, source, band);
     if (inherited(source, 'color')) {

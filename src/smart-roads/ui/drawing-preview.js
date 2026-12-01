@@ -8,6 +8,7 @@ import { drawingProfilePreview, setDrawingProfilePreview } from '../model/profil
 import { appendContinuation } from '../model/continuation.js';
 import { smartMemberPart } from '../model/smart-member.js';
 import { restoreStyleContext, styleContext } from '../../editor/model/style-context.js';
+import { propertyView } from '../../editor/model/properties.js';
 
 // A pointer gesture can invalidate the overlay more than once for the same
 // cursor position (selection/panel updates commonly schedule a second frame).
@@ -68,7 +69,11 @@ export function continuationPreviewProject(project, source, active, drafted, atS
   );
   const nodeIds = new Set(group.flatMap((feature) => [...(feature.nodes || []),...(feature.holes||[]).flat()]));
   preview.nodes = Object.fromEntries([...nodeIds].map((id) => [id, structuredClone(project.nodes[id])]));
-  preview.features = group.map((feature) => structuredClone(feature));
+  preview.features = group.map((feature) => {
+    const copy = structuredClone(feature);
+    copy.properties = propertyView(feature);
+    return copy;
+  });
   preview.references = [];
   preview.extent = structuredClone(project.extent);
   // Keep renderer configuration (style theme, paint order, display/L0D

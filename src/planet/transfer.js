@@ -16,6 +16,19 @@ import { lockNewRailway } from '../editor/model/railway-lock.js';
 import { importScatterCoverage, localScatterCoverage } from './scatter-coverage.js';
 import { isRoad } from '../editor/model/catalog.js';
 import { planetRoadScale, transformRoadMetrics } from './road-metrics.js';
+import { domainBag, domainValueObject, isCanonicalOsmTags, osmTagObject } from '../editor/entities/tag-keys.js';
+
+// A live handle carries runtime tag keys and a computed `properties` view.
+// Cloned records that cross into another runtime project must be file-shaped so
+// `adoptFeature` applies the key prefix exactly once.
+const fileShape = (original, record) => {
+  if (original?.tags && isCanonicalOsmTags(original.tags))
+    record.tags = osmTagObject(original.tags);
+  const bag = domainValueObject(domainBag(original));
+  if (Object.keys(bag).length) record.properties = bag;
+  else delete record.properties;
+  return record;
+};
 
 export function transformFeatureFrame(feature, scale, offsetX = 0, offsetY = 0, roadScale = scale) {
   scale = Number.isFinite(Number(scale)) && Number(scale) > 0 ? Number(scale) : 1;
@@ -320,7 +333,7 @@ export function importMap(target, source, box, wrap = true, {
   for (const original of source.features) {
     // Node ids are immutable strings and immediately remapped below. Cloning
     // the old chains first copied every imported vertex twice.
-    const f = structuredClone({...original,nodes:undefined,holes:undefined});
+    const f = fileShape(original, structuredClone({...original,nodes:undefined,holes:undefined}));
     f.id = featureIds.get(f.id);
     f.category=categories.get(original.category)||original.category;
     if (placedTerrain && f.extensions?.terrainTile) f.extensions.terrainPlaced = true;
@@ -590,7 +603,7 @@ export function cropMap(source, box) {
     intact = new Set(),
     referenceIds = new Map();
   const add = (original, paths, parameters = null) => {
-    const f = structuredClone(original);
+    const f = fileShape(original, structuredClone(original));
     f.id = uid();
     delete f.attachment;
     if(!source.references.some(reference=>reference.id===f.extensions?.svgSource?.refId&&reference.svgMarkup))delete f.extensions?.svgSource;
@@ -629,7 +642,7 @@ export function cropMap(source, box) {
       if (!polarClip && !offset && (matchedPlacement || paths.every(path => path.every(q =>
         q.x >= box.x - tolerance && q.x <= box.x + box.w + tolerance &&
         q.y >= box.y - tolerance && q.y <= box.y + box.h + tolerance)))) {
-        const feature = structuredClone(f);
+        const feature = fileShape(f, structuredClone(f));
         for (const id of new Set([...(feature.nodes || []), ...(feature.holes || []).flat()])) {
           const point = source.nodes[id];
           const { geographic, ...rest } = point;

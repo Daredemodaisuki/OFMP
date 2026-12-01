@@ -14,9 +14,9 @@ const { nativeEntities } = await import('../../src/editor/entities/native.js');
 const { createRoadAssembly, detachRoadAssembly } = await import(
   '../../src/editor/domain/assemblies.js'
 );
-const { setProperty } = await import('../../src/editor/model/properties.js');
+const { propertyView, setProperty } = await import('../../src/editor/model/properties.js');
 const { transferObjects } = await import('../../src/editor/geometry/object-edit.js');
-const { osmTagObject, rawOsmTags, runtimeOsmTags } = await import(
+const { osmTagObject, rawOsmTags, runtimeOsmTags, write } = await import(
   '../../src/editor/entities/tag-keys.js'
 );
 
@@ -359,8 +359,8 @@ test('OSM properties go to tags while editor-only properties stay in the domain'
   const road = addFeature(project, 'street', points([0, 0], [100, 0]), {
     tags: { highway: 'residential' },
   });
-  road.properties.oneway = 'yes';
-  road.properties['custom:flag'] = '1';
+  setProperty(road, 'oneway', 'yes');
+  write(road, { kind: 'properties', key: 'custom:flag' }, '1');
 
   const data = JSON.parse(serializeProject(project));
   const way = data.entities.osm.ways[road.id];
@@ -373,8 +373,8 @@ test('OSM properties go to tags while editor-only properties stay in the domain'
   assert.equal(meta.properties, undefined);
 
   const restored = validateProject(data).features.find((feature) => feature.id === road.id);
-  assert.equal(restored.properties.oneway, 'yes');
-  assert.equal(restored.properties['custom:flag'], '1');
+  assert.equal(propertyView(restored).oneway, 'yes');
+  assert.equal(propertyView(restored)['custom:flag'], '1');
 });
 
 test('a property left by another layer never returns as an OSM tag', () => {
@@ -384,9 +384,11 @@ test('a property left by another layer never returns as an OSM tag', () => {
 
   const data = JSON.parse(serializeProject(project));
   assert.equal(data.entities.osm.ways[terminal.id].tags.aeroway, undefined);
+  // The previous layer's identity key is cleaned up instead of lingering as
+  // domain residue, so it can never be projected back into OSM tags.
   assert.equal(
-    data.domain.osmMeta[`osm:way:${terminal.id}`].domainProperties.aeroway,
-    'terminal',
+    data.domain.osmMeta[`osm:way:${terminal.id}`].domainProperties?.aeroway,
+    undefined,
   );
 
   const reopened = validateProject(data);
@@ -515,8 +517,8 @@ test('v1 layered files still expose properties and level/structure from the doma
   delete meta.domainProperties;
 
   const restored = fromLayeredProject(legacy).features.find((feature) => feature.id === road.id);
-  assert.equal(restored.properties.oneway, 'yes');
-  assert.equal(restored.properties['custom:flag'], '1');
+  assert.equal(propertyView(restored).oneway, 'yes');
+  assert.equal(propertyView(restored)['custom:flag'], '1');
   assert.equal(restored.level, 2);
   assert.equal(restored.structure, 'bridge');
 });

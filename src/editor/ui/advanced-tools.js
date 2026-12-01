@@ -1,5 +1,6 @@
 import { androidIcon } from './android-chrome.js';
 import { category } from '../model/model.js';
+import { serializeProject } from '../model/layered-schema.js';
 import { t } from './i18n.js';
 import {historyProjectId} from '../state/history-codec.js';
 import {sameProjectState} from '../state/project-equality.js';
@@ -460,7 +461,7 @@ export function installAdvanced(api) {
       submit: '保存快照',
       apply: (v) => {
         const id = api.getProject().id,
-          data = JSON.stringify(api.getProject());
+          data = serializeProject(api.getProject());
         window.desktop.createSnapshot(id, v.snapshotName, data).then(
           () => {
             api.notify('快照已保存');
@@ -479,7 +480,7 @@ export function installAdvanced(api) {
       await window.desktop.createSnapshot(
         id,
         '恢复前自动备份 · ' + new Date().toLocaleString(),
-        JSON.stringify(api.getProject()),
+        serializeProject(api.getProject()),
       );
       if (id !== api.getProject().id) return;
       api.restoreSnapshot(saved.data, '恢复快照：' + record.name);

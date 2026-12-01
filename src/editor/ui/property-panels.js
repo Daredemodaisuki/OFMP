@@ -12,6 +12,7 @@ import { setWholeStructure } from '../geometry/structures.js';
 import { layerStyleDialog } from './editor-ui.js';
 import {
   propertyFields,
+  propertyView,
   setProperty,
   rememberDefaults,
   categorySemantics,
@@ -21,7 +22,7 @@ import {
 import { adminLevel, isAdministrativePlace } from '../model/administrative-semantics.js';
 import { applyRoadProfile, roadProfile } from '../../smart-roads/model/profile.js';
 import { isCustomObjectCategory } from '../model/project-catalog.js';
-import { read, write, remove } from '../entities/tag-keys.js';
+import { read, readView, write, remove } from '../entities/tag-keys.js';
 
 // Keys shown in the raw tag list that live in the editor domain rather than in
 // OSM tags. Everything else unknown is a free OSM tag.
@@ -318,7 +319,7 @@ function readFeatureValue(object, key) {
   if (key === 'layer') return Number.isFinite(object.level) && object.level !== 0 ? String(object.level) : '';
   if (key === 'bridge') return ['bridge', 'elevated'].includes(object.structure) ? 'yes' : '';
   if (key === 'tunnel') return object.structure === 'tunnel' ? 'yes' : '';
-  return read(object, fieldFor(object, key)) ?? '';
+  return readView(object, fieldFor(object, key)) ?? '';
 }
 
 function writeStructure(object, value) {
@@ -366,10 +367,13 @@ function writeProperty(project, object, key, value) {
     return;
   }
   if (value === '') {
-    remove(object, fieldFor(object, key));
-    return;
-  }
-  if (key === 'driving_side') changeRoadDrivingSide(project, object, value);
+    // An empty authored value is an explicit clear when the field declares an
+    // empty option; otherwise it removes the field (back to its default).
+    const field = resolveField(object.category, key);
+    if (field && (field.type !== 'select' || field.options.some(([option]) => option === '')))
+      setProperty(object, key, '', project);
+    else remove(object, fieldFor(object, key));
+  } else if (key === 'driving_side') changeRoadDrivingSide(project, object, value);
   else if (resolveField(object.category, key)) setProperty(object, key, value, project);
   else write(object, freeTag(key), value);
   if (key === 'oneway') {
@@ -383,7 +387,7 @@ function writeProperty(project, object, key, value) {
       applyRoadProfile(project, object, profile);
     }
   }
-  if (key === 'driving_side') rememberDrivingSide(project, value);
+  if (key === 'driving_side' && value) rememberDrivingSide(project, value);
   rememberDefaults(project, object, key);
 }
 
@@ -592,7 +596,7 @@ export function renderAttributes(f, chosen, { project, edit }) {
   }
   const customKeys = new Set();
   for (const object of objects)
-    for (const key of Object.keys(object.properties || {}))
+    for (const key of Object.keys(propertyView(object)))
       if (key !== 'name' && !locked.has(key) && !semanticKeys.has(key)) customKeys.add(key);
   for (const key of customKeys) {
     const values = objects.map((object) => readFeatureValue(object, key));

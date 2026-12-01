@@ -5,6 +5,7 @@ globalThis.crypto ??= webcrypto;
 
 const { validateProject } = await import('../../src/editor/model/model.js');
 const { serializeProject } = await import('../../src/editor/model/layered-schema.js');
+const { propertyView } = await import('../../src/editor/model/properties.js');
 
 // 表驱动迁移矩阵。每一行对应文档 7「旧档升级边界矩阵」的一个编号；
 // 文档编号变更时必须同步这里，避免矩阵与实现脱节。
@@ -137,7 +138,7 @@ const cases = [
       ]),
     check: ({ feature, data }) => {
       assert.equal(wayTags(data, feature.id).oneway, undefined);
-      assert.equal(feature.properties.oneway, 'no');
+      assert.equal(propertyView(feature).oneway, 'no');
     },
   },
   {
@@ -153,7 +154,7 @@ const cases = [
     check: ({ feature, data }) => {
       assert.equal(wayTags(data, feature.id).oneway, undefined);
       assert.equal(wayMeta(data, feature.id).domainProperties.oneway, '');
-      assert.equal(feature.properties.oneway, '');
+      assert.equal(propertyView(feature).oneway, '');
     },
   },
   {
@@ -342,7 +343,7 @@ const cases = [
       assert.equal(feature.category, 'building');
       assert.equal(wayTags(data, feature.id).building, 'detached');
       assert.equal(wayMeta(data, feature.id).domainProperties?.building, undefined);
-      assert.equal(feature.properties.building, undefined);
+      assert.equal(propertyView(feature).building, undefined);
     },
   },
   {

@@ -17,6 +17,7 @@ import {
   canShare,
 } from "../../src/editor/geometry/geometry.js";
 import { inspectMap } from "../../src/editor/validation/map-check.js";
+import { propertyView } from "../../src/editor/model/properties.js";
 import {saveObjectAsLayer} from '../../src/editor/model/project-layers.js';
 import {
   adminLevel,
@@ -187,7 +188,7 @@ for (const [shape, expected] of [
     assert.equal(members.length, shape === "shared-end" ? 1 : 2);
     for (const f of members) {
       assert.equal(f.name, "原边界");
-      assert.equal(f.properties.description, "保留");
+      assert.equal(f.properties?.description ?? propertyView(f).description, "保留");
       assert.equal(f.style.opacity, 0.4);
     }
     for (const id of originals) assert.ok(p.nodes[id]);

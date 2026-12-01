@@ -6,6 +6,7 @@ import { ringCrossings, validArea } from './topology.js';
 import { areaRings } from './area-rings.js';
 import { pointInPolygon } from './line-math.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
+import { propertyView } from '../model/properties.js';
 import { pruneAdministrativeRelations } from '../model/administrative-semantics.js';
 import { migrateLegacyMultipolygonHoles } from '../relation/multipolygon.js';
 const clip = globalThis.polygonClipping;
@@ -103,6 +104,7 @@ export function applyAreaResult(p, ids, result, { keepOriginals = false, preserv
   const template = structuredClone(source),
     preserved = new Set(keepOriginals ? ids : preserveIds),
     removed = new Set(ids.filter((id) => !preserved.has(id)));
+  template.properties = propertyView(source);
   delete template.extensions?.svgSource;
   delete template.attachment;
   template.spans = [];

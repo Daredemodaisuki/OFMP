@@ -10,7 +10,7 @@ const { materializeFeatures, invalidateFeatures, adoptFeature } = await import(
   '../../src/editor/runtime/feature-adapter.js'
 );
 const { runtimeProject } = await import('../../src/editor/runtime/runtime-project.js');
-const { osmTagObject } = await import('../../src/editor/entities/tag-keys.js');
+const { osmTagObject, write } = await import('../../src/editor/entities/tag-keys.js');
 const { copyObjects, pasteObjects } = await import('../../src/editor/geometry/object-edit.js');
 const { splitLineAt } = await import('../../src/editor/geometry/geometry.js');
 const { HistoryCodec } = await import('../../src/editor/state/history-codec.js');
@@ -52,8 +52,8 @@ test('legacy feature fields are live views over the three layers', () => {
   feature.style.color = '#123456';
   assert.equal(runtime.render.entities[`osm:way:${road.id}`].style.color, '#123456');
 
-  feature.properties['custom:x'] = '1';
-  assert.equal(runtime.domain.osmMeta[`osm:way:${road.id}`].properties['custom:x'], '1');
+  write(feature, { kind: 'free', key: 'custom:x', defaultValue: '' }, '1');
+  assert.equal(osmTagObject(runtime.entities.osm.ways[road.id].tags)['custom:x'], '1');
 
   feature.extensions.custom = true;
   assert.equal(runtime.domain.osmMeta[`osm:way:${road.id}`].extensions.custom, true);

@@ -10,6 +10,8 @@ import { relationAreaCategory } from '../model/relation-catalog.js';
 import { freeTag } from '../model/field-schema.js';
 import {
   read,
+  domainBag,
+  ensureDomainBag,
   osmTagObject,
   replaceOsmTags,
   replaceDomainValues,
@@ -95,7 +97,7 @@ function referencedElsewhere(project, relationId, wayId) {
 function deletableMember(project, relationId, wayId) {
   const feature = (project.features || []).find((item) => item.id === wayId);
   if (!feature || feature.category !== 'relation_part') return false;
-  if (feature.name || hasBag(feature.tags) || hasBag(feature.properties) ||
+  if (feature.name || hasBag(feature.tags) || hasBag(domainBag(feature)) ||
       hasBag(feature.style) || hasBag(feature.styleRanges) ||
       hasBag(feature.label) || hasBag(feature.display))
     return false;
@@ -149,7 +151,7 @@ export function deleteRelation(project, relationId) {
 
 const isBareMember = (feature) => {
   if (!feature || feature.category !== 'relation_part') return false;
-  if (feature.name || hasBag(feature.tags) || hasBag(feature.properties) ||
+  if (feature.name || hasBag(feature.tags) || hasBag(domainBag(feature)) ||
       hasBag(feature.style) || hasBag(feature.styleRanges) ||
       hasBag(feature.label) || hasBag(feature.display))
     return false;
@@ -205,7 +207,7 @@ export function collapseSingleOuterMultipolygon(project, relationId) {
   }
   outer.holes = [];
   outer.name = relation.name || read(relation, freeTag('name')) || '';
-  replaceDomainValues((outer.properties ??= {}), relation.properties || {});
+  replaceDomainValues(ensureDomainBag(outer), relation.properties || {});
   outer.style = clone(relation.style || {});
   outer.styleRanges = clone(relation.styleRanges || []);
   outer.label = clone(relation.label || {});

@@ -7,6 +7,7 @@ import { offsetPath } from '../geometry/offset-path.js';
 import { roadProfile } from '../model/profile.js';
 import { smartBandProperties } from '../model/member-properties.js';
 import { osmTagObject, runtimeOsmTags } from '../../editor/entities/tag-keys.js';
+import { propertyView } from '../../editor/model/properties.js';
 import { applyRoadProfile } from '../model/profile.js';
 import { partIntervals } from '../model/part-overrides.js';
 import { isPersistentSmartMember, legacyDetachedPart, smartMemberPart, smartMemberParts } from '../model/smart-member.js';
@@ -397,7 +398,12 @@ function sourceWithPreview(project) {
   const junction = junctionPreviews.get(previewSource);
   if (!road?.size && !junction) return project;
   const affected=new Set(road?.keys()||[]);
-  const features=project.features.map(feature=>affected.has(feature.id)||smartMemberParts(feature).some(part=>affected.has(part.parent))?structuredClone(feature):feature);
+  const features=project.features.map(feature=>{
+    if(!(affected.has(feature.id)||smartMemberParts(feature).some(part=>affected.has(part.parent))))return feature;
+    const copy=structuredClone(feature);
+    copy.properties=propertyView(feature);
+    return copy;
+  });
   const source = {
     ...project,
     nodes:Object.assign(Object.create(project.nodes),Object.fromEntries(features.filter((f,i)=>f!==project.features[i]).flatMap(f=>f.nodes.map(id=>[id,{...project.nodes[id]}])))),

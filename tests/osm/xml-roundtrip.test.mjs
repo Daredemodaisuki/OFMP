@@ -184,6 +184,25 @@ test('an administrative boundary that only has admin_centre still associates its
   assert.equal(adminBoundaries(project, place).length, 1);
 });
 
+test('an authored tag that starts with osm: survives XML export and import unchanged', () => {
+  const project = createProject();
+  project.extent = { width: 1000, height: 800 };
+  addFeature(project, 'street', [{ x: 0, y: 400 }, { x: 1000, y: 400 }], {
+    tags: { highway: 'residential', 'osm:legal': '1' },
+  });
+  const result = exportOsmXml(project, {
+    topLeft: { lon: 10, lat: 10 },
+    bottomRight: { lon: 10.01, lat: 9.99 },
+  });
+  assert.match(result.xml, /<tag k="osm:legal" v="1"\/>/);
+  assert.doesNotMatch(result.xml, /osm:osm:legal/);
+
+  const again = importOsmXml(result.xml).project;
+  const road = again.features.find((feature) => feature.geometry === 'line');
+  assert.equal(osmTagObject(road.tags)['osm:legal'], '1');
+  assert.equal(osmTagObject(road.tags).highway, 'residential');
+});
+
 test('invalid exports are rejected instead of silently writing wrong coordinates', () => {
   const { project } = importOsmXml(SAMPLE);
   assert.throws(() => exportOsmXml(project), /左上角/);

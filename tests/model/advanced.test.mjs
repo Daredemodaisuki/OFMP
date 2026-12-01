@@ -25,7 +25,7 @@ import { DynamicBoundsIndex } from "../../src/editor/render/bounds-index.js";
 import { addBridgeSpan } from "../../src/editor/geometry/bridges.js";
 import { nodeWindow } from "../../src/editor/geometry/node-window.js";
 import { materializeSVG } from "../../src/editor/import/svg-source.js";
-import { setProperty } from "../../src/editor/model/properties.js";
+import { propertyView, setProperty } from "../../src/editor/model/properties.js";
 import { deriveSmartProject } from "../../src/smart-roads/model/derived-project.js";
 import { detachRoadPart } from "../../src/smart-roads/model/detach-part.js";
 globalThis.crypto ??= webcrypto;
@@ -39,7 +39,7 @@ test('lane counts round while place objects retain fractional display thresholds
   const project = createProject();
   const road = addFeature(project, 'street', pts([0, 0], [20, 0]));
   setProperty(road, 'lanes', '2.6');
-  assert.equal(road.properties.lanes, 3);
+  assert.equal(propertyView(road).lanes, 3);
   const label = addFeature(project, 'label_village', pts([10, 10]));
   assert.equal(label.label.template, 'village');
   assert.equal(resolvedTextStyle(project, label, 14).sizePx, 13);
@@ -409,12 +409,12 @@ test('point label offset stays constant in screen pixels between layout rebuilds
 test('walking routes do not receive driving arrows by default, explicit direction survives', () => {
   const p = createProject();
   for (const id of ['pedestrian', 'footway', 'path', 'steps', 'bridleway'])
-    assert.equal(addFeature(p, id, pts([0, 0], [100, 0])).properties.oneway, '');
+    assert.equal(propertyView(addFeature(p, id, pts([0, 0], [100, 0]))).oneway, '');
   assert.equal(
-    addFeature(p, 'footway', pts([0, 0], [100, 0]), { properties: { oneway: 'yes' } }).properties.oneway,
+    propertyView(addFeature(p, 'footway', pts([0, 0], [100, 0]), { properties: { oneway: 'yes' } })).oneway,
     'yes',
   );
-  assert.equal(addFeature(p, 'street', pts([0, 0], [100, 0])).properties.oneway, 'no');
+  assert.equal(propertyView(addFeature(p, 'street', pts([0, 0], [100, 0]))).oneway, 'no');
 });
 test('a zero-fill operand combines as an empty area', () => {
   const p = createProject(),

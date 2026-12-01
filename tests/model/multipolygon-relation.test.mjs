@@ -9,7 +9,8 @@ import { deleteRelation, removeMembers } from '../../src/editor/relation/command
 import { copyObjects, pasteObjects } from '../../src/editor/geometry/object-edit.js';
 import { relationTypeOf } from '../../src/editor/model/relation-catalog.js';
 import { areaContains, areaRings } from '../../src/editor/geometry/area-rings.js';
-import { osmTagObject, runtimeOsmTags } from '../../src/editor/entities/tag-keys.js';
+import { domainBag, domainValueObject, ensureDomainBag, osmTagObject, replaceDomainValues, runtimeOsmTags } from '../../src/editor/entities/tag-keys.js';
+import { propertyView } from '../../src/editor/model/properties.js';
 import {
   appendInnerWay,
   appendRingWay,
@@ -247,7 +248,7 @@ test('migration appends leftover legacy holes to an existing relation only once'
 test('multipolygon relation owns category, properties and authored appearance', () => {
   const project = createProject();
   const lake = drawnArea(project, 'water', square(0, 0, 20));
-  lake.properties = { 'custom:owner': 'city' };
+  replaceDomainValues(ensureDomainBag(lake), { 'custom:owner': 'city' });
   lake.style = { color: '#123456' };
   lake.display = { minZoom: 8 };
   const relation = createMultipolygon(project, [lake.id]);
@@ -256,7 +257,7 @@ test('multipolygon relation owns category, properties and authored appearance', 
   assert.deepEqual(relation.style, { color: '#123456' });
   assert.deepEqual(relation.display, { minZoom: 8 });
   assert.equal(lake.category, 'relation_part');
-  assert.deepEqual(lake.properties, {});
+  assert.deepEqual(domainValueObject(domainBag(lake)), {});
   assert.deepEqual(lake.style, {});
 });
 
@@ -323,7 +324,7 @@ test('removing the last inner collapses a bare outer into a simple area', () => 
   const project = createProject();
   const lake = drawnArea(project, 'water', square(0, 0, 20));
   lake.name = '湖';
-  lake.properties = { notes: '保留' };
+  replaceDomainValues(ensureDomainBag(lake), { notes: '保留' });
   lake.style = { fill: '#123456' };
   const relation = convertFeatureToMultipolygon(project, lake.id);
   const inner = appendInnerWay(project, relation.id, square(5, 5, 5));
@@ -336,7 +337,7 @@ test('removing the last inner collapses a bare outer into a simple area', () => 
   assert.equal(outer.geometry, 'polygon');
   assert.equal(outer.extensions?.ring, undefined);
   assert.equal(outer.name, '湖');
-  assert.equal(outer.properties.notes, '保留');
+  assert.equal(propertyView(outer).notes, '保留');
   assert.equal(outer.style.fill, '#123456');
 });
 
@@ -436,7 +437,7 @@ test('copied semantic members keep their layer and attributes', () => {
   const copy = inserted.find((feature) => feature.category === 'custom_line');
   assert.ok(copy, 'the semantic member is copied');
   assert.equal(copy.name, '环路');
-  assert.equal(copy.properties.foo, 'bar');
+  assert.equal(propertyView(copy).foo, 'bar');
   assert.equal(osmTagObject(copy.tags).barrier, 'fence');
   const pasted = project.relations.find((item) => item.id !== relation.id);
   assert.ok(pasted.members.some((member) => member.ref === copy.id));

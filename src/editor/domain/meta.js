@@ -1,7 +1,7 @@
 import { isTextFeature } from '../model/catalog.js';
 import { osmRef, ofmpRef } from '../entities/ref.js';
 import { nativeEntities } from '../entities/native.js';
-import { read } from '../entities/tag-keys.js';
+import { domainBag, domainValueObject, read } from '../entities/tag-keys.js';
 import { freeTag } from '../model/field-schema.js';
 import { relationAreaCategory, relationTypeOf } from '../model/relation-catalog.js';
 
@@ -20,7 +20,7 @@ export function domainView(project) {
     const meta = {
       category: feature.category,
       ...(displayName(feature) ? { displayName: displayName(feature) } : {}),
-      properties: structuredClone(feature.properties || {}),
+      properties: structuredClone(domainValueObject(domainBag(feature))),
     };
     if (feature.geometry === 'line' || feature.geometry === 'polygon') {
       osmMeta[osmRef('way', feature.id)] = meta;
@@ -36,7 +36,7 @@ export function domainView(project) {
     osmMeta[osmRef('relation', relation.id)] = {
       category: relation.category || relationAreaCategory(relation) || relationTypeOf(relation),
       ...(relation.name ? { displayName: relation.name } : {}),
-      properties: structuredClone(relation.properties || {}),
+      properties: structuredClone(domainValueObject(relation.properties)),
     };
   }
 

@@ -1,4 +1,6 @@
 import { createProject, uid } from "../editor/model/model.js";
+import { domainBag, domainValueObject, read } from '../editor/entities/tag-keys.js';
+import { freeTag } from '../editor/model/field-schema.js';
 import {administrativeBoundaryIds,administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
 import {memberId} from '../editor/model/relation-model.js';
 import { relationTypeOf } from '../editor/model/relation-catalog.js';
@@ -274,6 +276,11 @@ export function archivePlanetEdits(
     }
     if (west===Infinity) continue;
     const record = structuredClone(feature);
+    // The atlas is a file-shaped store: keep only the domain bag, never the
+    // computed `properties` view materialized by the clone.
+    const bag = domainValueObject(domainBag(feature));
+    if (Object.keys(bag).length) record.properties = bag;
+    else delete record.properties;
     if (!record.holes?.length) delete record.holes;
     record.geoBounds = {west:west/QUANTUM,east:east/QUANTUM,south:south/QUANTUM,north:north/QUANTUM};
     atlas.features[record.id] = record;
@@ -970,7 +977,7 @@ export function planetVectorData(project, box, { projection, layoutScale, labels
       const ext = record.extensions;
       return ext?.smartRoad?.enabled || ext?.smartRoadSections?.length || ext?.smartPart ||
         record.display?.minZoom != null || record.display?.maxZoom != null ||
-        record.name || record.properties?.ref || record.category.startsWith('boundary_');
+        record.name || read(record, freeTag('ref')) || record.category.startsWith('boundary_');
     };
     function* visibleBucket(ids) {
       if (ids.length < 8192) {
@@ -1023,7 +1030,7 @@ export function planetVectorData(project, box, { projection, layoutScale, labels
       if (!record || record.extensions?.svgSource || hiddenCategory(record.category) || !intersects(record.geoBounds)) continue;
       const ext = record.extensions;
       const smart = ext?.smartRoad?.enabled || ext?.smartRoadSections?.length || ext?.smartPart;
-      const label = labels && (record.name || record.properties?.ref ||
+      const label = labels && (record.name || read(record, freeTag('ref')) ||
         record.category.startsWith('boundary_'));
       if (!smart && !label && !multipolygonMembers.has(id) && !visibleGeometry(record)) continue;
       candidates.add(id);

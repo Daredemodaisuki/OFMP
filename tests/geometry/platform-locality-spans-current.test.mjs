@@ -153,7 +153,7 @@ test('continuous hosts do not make an unrelated overpassing railway part of the 
 
 test('repeated saved endpoint edits and reloads keep all distant geometry and other stations unchanged', () => {
   let project = savedFixture('platform-current-nov18-remote');
-  const original = structuredClone(validateProject(project)), first = savedEndpointEdit(project);
+  const original = JSON.parse(JSON.stringify(validateProject(project))), first = savedEndpointEdit(project);
   assert.equal(commitPlatformEdit(project, first.feature, first.edit), true);
   for (const shift of [6, -4, 12]) {
     project = validateProject(JSON.parse(JSON.stringify(project)));

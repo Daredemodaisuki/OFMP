@@ -1,4 +1,4 @@
-import { read, write } from '../../editor/entities/tag-keys.js';
+import { domainBag, domainValueObject, osmTagObject, read, write } from '../../editor/entities/tag-keys.js';
 import { resolveField } from '../../editor/model/field-schema.js';
 
 const ONEWAY = { kind: 'tag', key: 'oneway', defaultValue: 'no' };
@@ -9,7 +9,9 @@ const fieldOf = (feature, key, fallback) => resolveField(feature.category, key) 
 // A UUID supplies a stable, unbiased side for an odd remaining lane; repainting
 // or changing another property must not swap that lane between carriageways.
 export function smartBandProperties(source, band) {
-  const properties = { ...source.properties };
+  // Authored values only: tags plus the editor domain bag. Declared defaults are
+  // not copied onto a band, so an inherited clear cannot appear from nothing.
+  const properties = { ...osmTagObject(source.tags), ...domainValueObject(domainBag(source)) };
   const oneway = band.direction ?? read(source, fieldOf(source, 'oneway', ONEWAY));
   properties.oneway = oneway;
   const lanes = read(source, fieldOf(source, 'lanes', LANES));
@@ -28,6 +30,8 @@ export function syncSmartRoadProperty(project, source, key, field = null) {
     );
     if (!part) continue;
     const inherited = smartBandProperties(source, part);
-    write(child, field || resolveField(child.category, key) || { kind: 'properties', key }, inherited[key]);
+    const value = inherited[key];
+    if (value === undefined) continue;
+    write(child, field || resolveField(child.category, key) || { kind: 'properties', key }, value);
   }
 }

@@ -58,7 +58,7 @@ test('domain keys add and strip exactly one namespace', () => {
   assert.throws(() => rawOfmpKey('flow'), /缺少 ofmp: 前缀/);
 });
 
-test('OSM tag conversion round-trips colons and prefixed names', () => {
+test('OSM tag conversion keeps raw keys at the runtime/file boundary', () => {
   const raw = {
     highway: 'residential',
     'name:zh': '梧桐路',
@@ -66,41 +66,27 @@ test('OSM tag conversion round-trips colons and prefixed names', () => {
     'osm:foo': 'literal',
     'ofmp:flow': 'literal-domain-looking',
   };
-  const canonical = canonicalOsmTags(raw);
-  assert.deepEqual(canonical, {
-    'osm:highway': 'residential',
-    'osm:name:zh': '梧桐路',
-    'osm:building:levels': '3',
-    'osm:osm:foo': 'literal',
-    'osm:ofmp:flow': 'literal-domain-looking',
-  });
-  assert.deepEqual(rawOsmTags(canonical), raw);
+  assert.deepEqual(canonicalOsmTags(raw), raw);
+  assert.deepEqual(rawOsmTags(raw), raw);
 });
 
-test('domain property conversion round-trips prefixed names', () => {
+test('domain property conversion keeps raw keys at the runtime/file boundary', () => {
   const raw = { flow: 'forward', disputed: 'no', 'ofmp:flow': 'literal' };
-  const canonical = canonicalDomainProperties(raw);
-  assert.deepEqual(canonical, {
-    'ofmp:flow': 'forward',
-    'ofmp:disputed': 'no',
-    'ofmp:ofmp:flow': 'literal',
-  });
-  assert.deepEqual(rawDomainProperties(canonical), raw);
+  assert.deepEqual(canonicalDomainProperties(raw), raw);
+  assert.deepEqual(rawDomainProperties(raw), raw);
 });
 
-test('canonical predicates and assertions reject raw keys', () => {
+test('canonical predicates and assertions accept the raw runtime shape', () => {
   assert.equal(isCanonicalOsmTags({ 'osm:highway': 'residential' }), true);
-  assert.equal(isCanonicalOsmTags({ highway: 'residential' }), false);
+  assert.equal(isCanonicalOsmTags({ highway: 'residential' }), true);
   assert.equal(isCanonicalDomainProperties({ 'ofmp:flow': 'forward' }), true);
-  assert.equal(isCanonicalDomainProperties({ flow: 'forward' }), false);
+  assert.equal(isCanonicalDomainProperties({ flow: 'forward' }), true);
 
-  assert.doesNotThrow(() => assertOsmTags({ 'osm:name': 'x' }));
-  assert.throws(() => assertOsmTags({ name: 'x' }), /未命名空间化的 OSM 键/);
-  assert.doesNotThrow(() => assertDomainProperties({ 'ofmp:flow': 'x' }));
-  assert.throws(() => assertDomainProperties({ flow: 'x' }), /未命名空间化的领域键/);
+  assert.doesNotThrow(() => assertOsmTags({ name: 'x' }));
+  assert.doesNotThrow(() => assertDomainProperties({ flow: 'x' }));
 });
 
-test('OsmTagStore exposes raw keys while storing canonical keys', () => {
+test('OsmTagStore exposes and stores raw keys', () => {
   const store = OsmTagStore.fromRaw({ highway: 'residential', name: 'A', 'name:zh': '甲' });
   assert.equal(store.get('highway'), 'residential');
   assert.equal(store.get('name:zh'), '甲');
@@ -111,7 +97,7 @@ test('OsmTagStore exposes raw keys while storing canonical keys', () => {
   store.set('surface', 'asphalt');
   store.delete('name');
   assert.equal(store.has('name'), false);
-  assert.equal(store.data['osm:surface'], 'asphalt');
+  assert.equal(store.data.surface, 'asphalt');
   assert.deepEqual(store.entries(), [
     ['highway', 'residential'],
     ['name:zh', '甲'],
@@ -123,25 +109,25 @@ test('OsmTagStore exposes raw keys while storing canonical keys', () => {
     surface: 'asphalt',
   });
   assert.deepEqual(store.canonicalObject(), {
-    'osm:highway': 'residential',
-    'osm:name:zh': '甲',
-    'osm:surface': 'asphalt',
+    highway: 'residential',
+    'name:zh': '甲',
+    surface: 'asphalt',
   });
 
-  assert.throws(() => OsmTagStore.fromCanonical({ highway: 'residential' }));
+  assert.doesNotThrow(() => OsmTagStore.fromCanonical({ highway: 'residential' }));
 });
 
-test('DomainPropertyStore exposes raw keys while storing canonical keys', () => {
+test('DomainPropertyStore exposes and stores raw keys', () => {
   const store = DomainPropertyStore.fromRaw({ flow: 'forward', disputed: 'no' });
   assert.equal(store.get('flow'), 'forward');
   store.set('network', 'Metro');
-  assert.equal(store.data['ofmp:network'], 'Metro');
+  assert.equal(store.data.network, 'Metro');
   assert.deepEqual(store.rawObject(), {
     flow: 'forward',
     disputed: 'no',
     network: 'Metro',
   });
-  assert.throws(() => DomainPropertyStore.fromCanonical({ flow: 'forward' }));
+  assert.doesNotThrow(() => DomainPropertyStore.fromCanonical({ flow: 'forward' }));
 });
 
 test('empty string values are preserved by conversion', () => {
@@ -199,10 +185,11 @@ test('read/write/remove/has/readView are the field-level entry', () => {
   assert.equal(has(feature, oneway), true);
   assert.equal(readView(feature, oneway), 'yes');
 
-  // 默认值等价于不写标签，镜像视图仍保留作者值。
+  // 默认值等价于不写标签，也不会在领域袋里留下镜像。
   write(feature, oneway, 'no');
   assert.equal('oneway' in osmTagObject(feature.tags), false);
-  assert.equal(feature.properties.oneway, 'no');
+  assert.equal('oneway' in feature.properties, false);
+  assert.equal(readView(feature, oneway), 'no');
   assert.equal(read(feature, oneway), 'no');
 
   write(feature, flow, 'backward');
@@ -264,6 +251,54 @@ test('single-field map helpers stay internal to tag-keys.js', () => {
   const offenders = sourceFiles(SRC_ROOT)
     .filter((file) => !file.endsWith('tag-keys.js'))
     .map((file) => [file, readFileSync(file, 'utf8').match(SINGLE_FIELD_HELPERS)])
+    .filter(([, match]) => match)
+    .map(([file, match]) => `${file}: ${match[0]}`);
+  assert.deepEqual(offenders, []);
+});
+
+const LEGACY_NAMESPACE_API =
+  /\b(?:OSM_NAMESPACE|OFMP_NAMESPACE|osmKey|ofmpKey|rawOsmKey|rawOfmpKey)\b/;
+test('legacy namespace helpers stay internal to tag-keys.js', () => {
+  const offenders = sourceFiles(SRC_ROOT)
+    .filter((file) => !file.endsWith('tag-keys.js'))
+    .map((file) => [file, readFileSync(file, 'utf8').match(LEGACY_NAMESPACE_API)])
+    .filter(([, match]) => match)
+    .map(([file, match]) => `${file}: ${match[0]}`);
+  assert.deepEqual(offenders, []);
+});
+
+const LEGACY_PREFIX_MIGRATION = /\bstripLegacyOsmPrefix\b/;
+const LEGACY_PREFIX_BOUNDARIES = [
+  join(SRC_ROOT, 'editor', 'state', 'history-codec.js'),
+  join(SRC_ROOT, 'editor', 'model', 'layered-schema.js'),
+];
+test('legacy prefix migration is limited to restore boundaries', () => {
+  const offenders = sourceFiles(SRC_ROOT)
+    .filter((file) => !file.endsWith('tag-keys.js'))
+    .filter((file) => !LEGACY_PREFIX_BOUNDARIES.includes(file))
+    .map((file) => [file, readFileSync(file, 'utf8').match(LEGACY_PREFIX_MIGRATION)])
+    .filter(([, match]) => match)
+    .map(([file]) => file);
+  assert.deepEqual(offenders, []);
+});
+
+const HANDLE_PROPERTIES_ACCESS = /\.properties(?:\?\.|\.)\s*[\w\[]/;
+const PROPERTIES_ACCESS_BOUNDARIES = [
+  // Building generation and remembered defaults still consume file/plain records.
+  join(SRC_ROOT, 'building'),
+  join(SRC_ROOT, 'editor', 'model', 'properties.js'),
+  join(SRC_ROOT, 'smart-roads', 'ui', 'road-controls.js'),
+];
+test('business code does not read author properties from handles', () => {
+  const offenders = sourceFiles(SRC_ROOT)
+    .filter((file) => !file.includes(`${sep}vendor${sep}`))
+    .filter(
+      (file) =>
+        !PROPERTIES_ACCESS_BOUNDARIES.some(
+          (boundary) => file === boundary || file.startsWith(boundary + sep),
+        ),
+    )
+    .map((file) => [file, readFileSync(file, 'utf8').match(HANDLE_PROPERTIES_ACCESS)])
     .filter(([, match]) => match)
     .map(([file, match]) => `${file}: ${match[0]}`);
   assert.deepEqual(offenders, []);

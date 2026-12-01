@@ -5,6 +5,8 @@ import { memberId, relationMembers } from '../model/relation-model.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
 import {
   read,
+  domainBag,
+  ensureDomainBag,
   osmTagObject,
   osmTagEntries,
   replaceOsmTags,
@@ -183,7 +185,7 @@ export function normalizeMultipolygonDomain(project, relation) {
     'custom_polygon';
   if (!relation.category || relation.category === 'multipolygon' || relation.category.startsWith('relation_'))
     relation.category = inferred;
-  relation.properties ??= clone(source?.properties || {});
+  relation.properties ??= clone(domainBag(source) || {});
   relation.name ||= read(relation, freeTag('name')) || source?.name || '';
   for (const key of ['style', 'styleRanges', 'label', 'display'])
     if (relation[key] === undefined && source?.[key] !== undefined) relation[key] = clone(source[key]);
@@ -211,7 +213,7 @@ function adoptMemberData(scope, relation, way, role) {
   if (role !== 'outer') {
     way.category = 'relation_part';
     way.name = '';
-    replaceDomainValues((way.properties ??= {}), {});
+    replaceDomainValues(ensureDomainBag(way), {});
     way.style = {};
     way.styleRanges = [];
     way.label = {};
@@ -223,11 +225,15 @@ function adoptMemberData(scope, relation, way, role) {
   if (placeholder && way.category && way.category !== 'relation_part')
     relation.category = way.category;
   const moved = {};
-  for (const key of ['properties', 'style', 'styleRanges', 'label', 'display'])
-    if (!hasData(relation[key]) && hasData(way[key])) {
-      relation[key] = clone(way[key]);
+  for (const key of ['properties', 'style', 'styleRanges', 'label', 'display']) {
+    // `properties` on a live handle is the computed view; only the domain bag
+    // counts as authored data worth moving to the relation.
+    const source = key === 'properties' ? domainBag(way) : way[key];
+    if (!hasData(relation[key]) && hasData(source)) {
+      relation[key] = clone(source);
       moved[key] = true;
     }
+  }
   if (!relation.name && way.name) {
     relation.name = way.name;
     moved.name = true;
@@ -235,7 +241,7 @@ function adoptMemberData(scope, relation, way, role) {
 
   way.category = 'relation_part';
   if (moved.name) way.name = '';
-  if (moved.properties) replaceDomainValues((way.properties ??= {}), {});
+  if (moved.properties) replaceDomainValues(ensureDomainBag(way), {});
   if (moved.style) way.style = {};
   if (moved.styleRanges) way.styleRanges = [];
   if (moved.label) way.label = {};

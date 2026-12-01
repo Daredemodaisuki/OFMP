@@ -1,9 +1,11 @@
 import { uid } from './model.js';
 import { parallelSpans } from '../geometry/alignment/parallel.js';
 import { reflowSmartRoadMembers, syncSmartRoadTopology } from '../../smart-roads/model/member-reflow.js';
+import { propertyView } from './properties.js';
 
 export function applyParallelPlan(project, source, plan) {
   const original = structuredClone(source);
+  original.properties = propertyView(source);
   const createNode = point => {
     const id = uid();
     project.nodes[id] = { x: point.x, y: point.y };

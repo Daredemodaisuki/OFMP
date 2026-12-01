@@ -1,8 +1,8 @@
 import { isTextFeature } from './catalog.js';
 import { nativeAssemblyRecords } from '../entities/native.js';
-import { isCanonicalOsmTags, osmTagObject, runtimeOsmTags } from '../entities/tag-keys.js';
+import { domainBag, domainValueObject, isCanonicalOsmTags, osmTagObject, runtimeOsmTags, stripLegacyOsmPrefix } from '../entities/tag-keys.js';
 import { isAreaRing } from '../geometry/stitch.js';
-import { osmViewOf } from './properties.js';
+import { osmViewOf, propertyView } from './properties.js';
 import { relationMembers } from './relation-model.js';
 import { relationAreaCategory, relationTypeOf } from './relation-catalog.js';
 import {
@@ -30,9 +30,21 @@ const isRuntimeInput = (value) =>
   value?.__runtimeTags === true ||
   (Array.isArray(value?.features) &&
     value.features.some((feature) => feature && Object.hasOwn(feature, '__ref')));
+// Detached copy of a live runtime project for migration. Handles are plain
+// records after cloning, but their computed property view must be written
+// explicitly because structuredClone only copies enumerable own fields.
+function cloneRuntimeProject(source) {
+  const copy = structuredClone({ ...source, features: [] });
+  copy.features = (source.features || []).map((feature) =>
+    feature && Object.hasOwn(feature, '__ref')
+      ? { ...structuredClone(feature), properties: propertyView(feature) }
+      : structuredClone(feature),
+  );
+  return copy;
+}
 // `toLayeredProject` accepts either a live runtime project or a detached flat
-// project. Live handles already carry runtime keys; flat records are file-shaped
-// and must be converted once before the projection reads them.
+// project. Both use raw tag keys now; the mapping below still copies records so
+// the projection never mutates its input.
 const withRuntimeTags = (value) => {
   if (!value) return value;
   const runtimeTags = (tags) =>
@@ -60,21 +72,25 @@ const osmMeta = (value) => {
   const { id, ...rest } = value;
   return hasKeys(rest) ? rest : null;
 };
-// `extensions.planetAtlas.features` is a second entity store that bypasses the
-// feature loop below. Persist its tags in file shape; the live atlas keeps
-// runtime keys, so atlas migrations and label reads continue to use `read()`.
-const fileShapedAtlas = (atlas) => {
-  if (!atlas?.features) return atlas;
-  let changed = false;
-  const features = {};
-  for (const [id, record] of Object.entries(atlas.features)) {
-    if (record?.tags && Object.keys(record.tags).length && isCanonicalOsmTags(record.tags)) {
-      features[id] = { ...record, tags: osmTagObject(record.tags) };
-      changed = true;
-    } else features[id] = record;
-  }
-  return changed ? { ...atlas, features } : atlas;
-};
+// The live atlas and the saved file now share raw OSM keys, so no tag
+// conversion is needed at this boundary. Legacy history/snapshot prefixes are
+// removed before the data reaches this writer.
+const fileShapedAtlas = (atlas) => atlas;
+/**
+ * Migrate a named snapshot written before the runtime key namespace was
+ * removed. Those snapshots were `JSON.stringify(runtimeProject)` copies, so
+ * they have no `entities` layer and every tag map may still be prefixed.
+ * File-shaped snapshots (`entities` present) are left untouched.
+ */
+export function stripLegacySnapshotTags(data) {
+  if (!data || typeof data !== 'object' || data.entities) return data;
+  for (const feature of data.features || []) stripLegacyOsmPrefix(feature?.tags);
+  for (const node of Object.values(data.nodes || {})) stripLegacyOsmPrefix(node?.tags);
+  for (const relation of data.relations || []) stripLegacyOsmPrefix(relation?.tags);
+  for (const feature of Object.values(data.extensions?.planetAtlas?.features || {}))
+    stripLegacyOsmPrefix(feature?.tags);
+  return data;
+}
 const oidOf = (value) => {
   const oid = value?.oid ?? value?.osm?.id;
   return Number.isFinite(oid) ? oid : null;
@@ -135,11 +151,23 @@ export function toLayeredProject(input) {
   const hasAtlasHoles = Object.values(input?.extensions?.planetAtlas?.features || {})
     .some((feature) => feature?.holes?.some((ring) => ring?.length >= 3));
   const runtimeInput = isRuntimeInput(input);
+  // A flat project that only carries runtime-shaped tags is still a legacy
+  // view: its authored values may live only in `properties`. Live runtime
+  // handles (or the layered runtime marker) own authoritative tags instead.
+  const liveRuntime =
+    input?.__runtimeLayered === true ||
+    (Array.isArray(input?.features) &&
+      input.features.some((feature) => feature && Object.hasOwn(feature, '__ref')));
   // Normalize before migration: the hole migrations read and write tags through
   // the runtime accessors, so they must not see file-shaped keys.
   let project = runtimeInput ? input : withRuntimeTags(input);
   if (hasLegacyMultipolygonHoles(project) || hasAtlasHoles) {
-    project = structuredClone(project);
+    // Migration mutates a detached copy. A live handle's computed property view
+    // is not cloned by structuredClone, so materialize it first; otherwise the
+    // migration (and the serialized file) would lose editor-only values.
+    project = liveRuntime
+      ? cloneRuntimeProject(project)
+      : structuredClone(project);
     migrateLegacyMultipolygonHoles(project);
     migratePlanetAtlasMultipolygonHoles(project);
   }
@@ -178,7 +206,7 @@ export function toLayeredProject(input) {
     if (!nodeId) continue;
     if (pointTagsByNode.has(nodeId))
       throw Error('同一节点上存在多个点要素，请先分离后再保存');
-    pointTagsByNode.set(nodeId, osmViewOf(feature).tags);
+    pointTagsByNode.set(nodeId, osmViewOf(feature, { legacyViewWins: !liveRuntime }).tags);
   }
 
   // Imported SVG source geometry is immutable until materialized. Share both
@@ -218,16 +246,18 @@ export function toLayeredProject(input) {
       extra: extra(feature, FEATURE_KEYS),
     };
     // Native entities have no OSM tags to carry these fields, so they keep the
-    // full editor view in the domain layer.
+    // full editor domain state in the domain layer.
     const nativeMeta = {
       ...baseMeta,
-      properties: clone(feature.properties || {}),
+      properties: clone(domainValueObject(domainBag(feature))),
       level: feature.level,
       structure: feature.structure,
       spans: clone(feature.spans || []),
       routeMembers: clone(feature.routeMembers || []),
     };
-    const { tags: osmTags, domainProperties } = osmViewOf(feature);
+    const { tags: osmTags, domainProperties } = osmViewOf(feature, {
+      legacyViewWins: !liveRuntime,
+    });
     const osmMetaEntry = {
       ...baseMeta,
       ...(hasKeys(domainProperties) ? { domainProperties } : {}),

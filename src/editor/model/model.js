@@ -16,7 +16,7 @@ import { restoreSmartTrafficSides } from '../../smart-roads/model/driving-side.j
 import {smartMemberParts,joinSmartMemberBindings,repairOrphanSmartBindings} from '../../smart-roads/model/smart-member.js';
 import {normalizeSmartMemberGaps} from '../../smart-roads/model/member-join.js';
 import { allNodes } from '../geometry/rings.js';
-import { ensureProperties } from './properties.js';
+import { ensureProperties, promoteLegacyView } from './properties.js';
 import { migrateAreaFacilities } from './area-facilities.js';
 import { migrateIconAppearance } from './icon-appearance.js';
 import { roadTypes, railTypes, defaultLevel, osmHighway, BASE_CATEGORIES, LABEL_TYPES, isTextFeature } from './catalog.js';
@@ -113,8 +113,9 @@ export function createProject() {
   // Keep the persisted layer style as the baseline for resolver bookkeeping.
   return attachStyleBaselines(project);
 }
-// Flat legacy projects store raw tag keys. Canonicalize once so the migration
-// helpers (read/write/remove) see the same shape as the live runtime.
+// Flat legacy projects already use raw tag keys, the same shape as the live
+// runtime. The marker still tells `adoptFeature` that this record is attached
+// runtime data rather than a file/tool input whose `properties` may win.
 function withRuntimeFeatureTags(feature) {
   if (feature?.tags && !isCanonicalOsmTags(feature.tags))
     feature.tags = runtimeOsmTags(feature.tags);
@@ -144,6 +145,14 @@ function withRuntimeTags(project) {
   return project;
 }
 
+// Flat pre-v6 files authored values in `properties`; apply that view once
+// before validation so stale tags cannot win over the saved author state.
+function promoteLegacyViews(project) {
+  for (const feature of project?.features || [])
+    if (feature?.tags) promoteLegacyView(feature);
+  return project;
+}
+
 export function validateProject(p,options={}) {
   if (p?.format === 'ofmp' && Number.isInteger(p.dataModelVersion) && p.dataModelVersion > DATA_MODEL_VERSION)
     throw Error('不支持此项目数据模型版本，请使用较新版本的 OFMP。');
@@ -151,7 +160,7 @@ export function validateProject(p,options={}) {
     ? runtimeProject(p, { normalizeRender: true })
     : isRuntimeProject(p)
       ? p
-      : withRuntimeTags(p);
+      : promoteLegacyViews(withRuntimeTags(p));
   const validated = withProjectCatalog(normalized,()=>validateProjectData(normalized,options));
   // Validated projects always run on the layered model; callers editing a flat
   // import get the migrated runtime back instead of a silently flat object.
@@ -296,12 +305,12 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
     }
     for (const f of p.features) {
       if (!(f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category)))) continue;
-      const value = read(f, freeTag('building')) || readView(f, freeTag('building'));
+      const value = read(f, freeTag('building')) || readView(f, { kind: 'properties', key: 'building' });
       const target = read(f, freeTag('aeroway')) === 'terminal' ? 'airport_terminal' : buildingLayers.get(value);
       if (target && target !== 'building') f.category = target;
       f.tags ??= {};
       if (value) write(f, freeTag('building'), value);
-      if (f.properties) remove(f, { kind: 'properties', key: 'building' });
+      remove(f, { kind: 'properties', key: 'building' });
     }
   }
   migratePlaceCatalog(p);

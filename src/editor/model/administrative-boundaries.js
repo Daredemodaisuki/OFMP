@@ -15,6 +15,7 @@ import {
 } from "./administrative-semantics.js";
 export * from "./administrative-semantics.js";
 import { memberId, isLegacyAdminRelation } from "./relation-model.js";
+import { propertyView } from "./properties.js";
 import {BoundsIndex}from'../render/bounds-index.js';
 
 const EPS = 1e-6;
@@ -157,6 +158,7 @@ export function splitAdministrativeIntersections(p) {
     if (!hits?.length) continue;
     const old = structuredClone(f),
       stops = new Map(hits.map((h) => [h.pos.toFixed(8), h]));
+    old.properties = propertyView(f);
     const sequence = f.nodes.map((id, i) => ({ pos: i, id }));
     for (const h of stops.values()) {
       const near = sequence.find((s) => Math.abs(s.pos - h.pos) < 1e-7);

@@ -46,7 +46,6 @@ export function administrativeProperties(
       edit(
         () =>
           objects.forEach((f) => {
-            f.properties ??= {};
             write(f, { kind: 'properties', key: 'admin_level' }, level.value);
             syncAdministrativeRelationTags(project, f);
           }),

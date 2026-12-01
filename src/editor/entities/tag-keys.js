@@ -1,17 +1,13 @@
 /**
  * Runtime key namespaces.
  *
- * The persisted .ofmp/.osm formats keep raw OSM tag keys. The in-memory
- * runtime uses two explicit namespaces so an editor-only field can never be
- * confused with an OSM tag of the same name:
+ * The live runtime and the persisted .ofmp/.osm formats both use raw OSM tag
+ * keys. The `osm:` / `ofmp:` prefixes survive only as a legacy migration for
+ * pre-C history states and named snapshots; live code must never add them.
  *
- *   osm:<raw>   OSM tags
- *   ofmp:<key>  editor-only domain properties
- *
- * Conversion must happen only at file/OSM boundaries. `osmKey()` and
- * `ofmpKey()` add one prefix unconditionally, even when the raw key already
- * starts with the same text. Stripping always removes exactly one prefix, so
- * a real OSM tag named `ofmp:flow` round-trips as `osm:ofmp:flow`.
+ * `stripLegacyOsmPrefix()` is the one-way migration helper. Never run it on
+ * current or file data: after the namespace was removed, `osm:` is a legal
+ * OSM key prefix and a second strip would corrupt it.
  */
 export const OSM_NAMESPACE = 'osm:';
 export const OFMP_NAMESPACE = 'ofmp:';
@@ -21,12 +17,12 @@ export const isOsmKey = (key) =>
 export const isOfmpKey = (key) =>
   typeof key === 'string' && key.startsWith(OFMP_NAMESPACE);
 
-/** Raw OSM key -> runtime key. Always adds exactly one prefix. */
+/** Legacy raw key -> `osm:`-prefixed key. Only for old artifacts/tests. */
 export const osmKey = (rawKey) => OSM_NAMESPACE + rawKey;
-/** Raw domain key -> runtime key. Always adds exactly one prefix. */
+/** Legacy raw key -> `ofmp:`-prefixed key. Only for old artifacts/tests. */
 export const ofmpKey = (rawKey) => OFMP_NAMESPACE + rawKey;
 
-/** Runtime OSM key -> raw key. Removes exactly one prefix. */
+/** Legacy prefixed key -> raw key. Removes exactly one prefix. */
 export function rawOsmKey(key) {
   if (!isOsmKey(key)) throw Error(`OSM 键缺少 ${OSM_NAMESPACE} 前缀：${key}`);
   return key.slice(OSM_NAMESPACE.length);
@@ -37,52 +33,65 @@ export function rawOfmpKey(key) {
   return key.slice(OFMP_NAMESPACE.length);
 }
 
+/**
+ * Strip exactly one legacy runtime `osm:` prefix from tag keys.
+ *
+ * Pre-C history states and named snapshots keep some tag maps in the old
+ * runtime namespace. They are migrated once on restore. Never apply this to
+ * live or file data: after the runtime namespace is removed, `osm:` is a legal
+ * OSM key prefix and a second strip would corrupt it.
+ */
+export function stripLegacyOsmPrefix(tags) {
+  if (!tags || typeof tags !== 'object') return tags;
+  for (const key of Object.keys(tags)) {
+    if (!key.startsWith(OSM_NAMESPACE)) continue;
+    const raw = key.slice(OSM_NAMESPACE.length);
+    if (!Object.hasOwn(tags, raw)) tags[raw] = tags[key];
+    delete tags[key];
+  }
+  return tags;
+}
+
 const ownEntries = (value) =>
   value && typeof value === 'object' ? Object.entries(value) : [];
 
-/** File/OSM raw tags -> runtime canonical tags. */
+/** File/OSM raw tags -> runtime canonical tags. Runtime keys are raw now. */
 export function canonicalOsmTags(tags) {
-  return Object.fromEntries(ownEntries(tags).map(([key, value]) => [osmKey(key), value]));
+  return Object.fromEntries(ownEntries(tags));
 }
 /** Runtime canonical tags -> file/OSM raw tags. */
 export function rawOsmTags(tags) {
-  return Object.fromEntries(ownEntries(tags).map(([key, value]) => [rawOsmKey(key), value]));
+  return Object.fromEntries(ownEntries(tags));
 }
 /** File domain properties -> runtime canonical domain properties. */
 export function canonicalDomainProperties(properties) {
-  return Object.fromEntries(ownEntries(properties).map(([key, value]) => [ofmpKey(key), value]));
+  return Object.fromEntries(ownEntries(properties));
 }
 /** Runtime canonical domain properties -> file domain properties. */
 export function rawDomainProperties(properties) {
-  return Object.fromEntries(ownEntries(properties).map(([key, value]) => [rawOfmpKey(key), value]));
+  return Object.fromEntries(ownEntries(properties));
 }
 
-export function isCanonicalOsmTags(tags) {
-  return ownEntries(tags).every(([key]) => isOsmKey(key));
+export function isCanonicalOsmTags() {
+  return true;
 }
-export function isCanonicalDomainProperties(properties) {
-  return ownEntries(properties).every(([key]) => isOfmpKey(key));
+export function isCanonicalDomainProperties() {
+  return true;
 }
-export function assertOsmTags(tags, label = 'tags') {
-  for (const [key] of ownEntries(tags))
-    if (!isOsmKey(key)) throw Error(`${label} 包含未命名空间化的 OSM 键：${key}`);
-}
-export function assertDomainProperties(properties, label = 'domainProperties') {
-  for (const [key] of ownEntries(properties))
-    if (!isOfmpKey(key)) throw Error(`${label} 包含未命名空间化的领域键：${key}`);
-}
+export function assertOsmTags() {}
+export function assertDomainProperties() {}
 
 /**
  * Runtime accessors.
  *
- * These are the only functions that know how the live runtime stores keys.
- * They currently pass raw keys through unchanged; switching the two `runtime*`
- * functions to `osmKey()` / `ofmpKey()` is the single change that turns on the
- * full runtime namespace. Call sites must never read/write a tag map directly.
+ * The live runtime now stores the same raw keys as the persisted .ofmp/.osm
+ * formats; the old `osm:` namespace only survives as a legacy migration for
+ * pre-C history states and named snapshots. Keep every tag read/write behind
+ * these functions so a future storage change stays a single edit.
  */
-const runtimeOsmKey = (rawKey) => osmKey(rawKey);
+const runtimeOsmKey = (rawKey) => rawKey;
 const runtimeOfmpKey = (rawKey) => rawKey;
-const runtimeRawOsmKey = (key) => rawOsmKey(key);
+const runtimeRawOsmKey = (key) => key;
 const runtimeRawOfmpKey = (key) => key;
 
 const getOsmTag = (tags, rawKey, fallback = undefined) => {
@@ -124,10 +133,10 @@ export function osmTagObject(tags) {
 }
 
 /**
- * File/raw tags -> runtime tags under the current namespace mode.
+ * File/raw tags -> runtime tags.
  *
- * Callers must pass file-shaped input. Once the runtime namespace is enabled,
- * passing an already-runtime-shaped map would add the prefix twice.
+ * Runtime and file shapes are identical now. Return a copy so callers cannot
+ * mutate the stored map through a projected object.
  */
 export function runtimeOsmTags(tags) {
   return Object.fromEntries(ownEntries(tags).map(([key, value]) => [runtimeOsmKey(key), value]));
@@ -168,6 +177,26 @@ export function domainValueObject(properties) {
 }
 
 /**
+ * The editor domain bag of a feature.
+ *
+ * Bound runtime handles expose the real bag through a non-enumerable
+ * `__domainBag` getter; plain file-shaped records keep it in `properties`.
+ * This is the only place that knows the difference, so every whole-bag reader
+ * and writer goes through it instead of touching `feature.properties`.
+ */
+export function domainBag(feature) {
+  if (!feature) return null;
+  return feature.__domainBag || feature.properties || null;
+}
+
+/** Like `domainBag`, but creates the bag on plain records when it is missing. */
+export function ensureDomainBag(feature) {
+  if (!feature) return {};
+  if (feature.__domainBag) return feature.__domainBag;
+  return (feature.properties ??= {});
+}
+
+/**
  * Unified field accessors.
  *
  * Every call site decides once whether a field is an OSM tag, an editor-only
@@ -183,54 +212,67 @@ const fieldDefault = (field) =>
 
 export function read(feature, field) {
   return field.kind === 'properties'
-    ? getDomainValue(feature.properties, field.key, fieldDefault(field))
+    ? getDomainValue(domainBag(feature), field.key, fieldDefault(field))
     : getOsmTag(feature.tags, field.key, fieldDefault(field));
 }
 
 export function write(feature, field, value) {
   if (field.kind === 'properties') {
-    setDomainValue(feature.properties, field.key, value);
+    setDomainValue(ensureDomainBag(feature), field.key, value);
     return value;
   }
   const fallback = fieldDefault(field);
-  const omitted =
-    value === '' ||
-    value == null ||
-    (fallback !== undefined && String(value) === String(fallback));
+  const sameAsDefault =
+    value === fallback || (fallback !== undefined && String(value) === String(fallback));
+  const omitted = value === '' || value == null || sameAsDefault;
   if (omitted) deleteOsmTag(feature.tags, field.key);
   else setOsmTag(feature.tags, field.key, value);
-  // Transitional: the authored value is still mirrored into the editor view so
-  // panels and the save-time projection keep working. This write-through is
-  // removed once `properties` is derived from tags in the last phase.
-  if (field.kind === 'tag' && feature.properties)
-    setDomainValue(feature.properties, field.key, value);
+  const bag = feature.__domainBag || feature.properties;
+  if (!omitted) {
+    // A tag value has exactly one home now; any legacy mirror is stale.
+    if (bag) deleteDomainValue(bag, field.key);
+  } else if (!sameAsDefault) {
+    // An explicit clear is authoring state, not a tag. Keep it in the domain
+    // bag so a reload shows the cleared field instead of the default.
+    setDomainValue(ensureDomainBag(feature), field.key, value == null ? '' : value);
+  } else if (bag) deleteDomainValue(bag, field.key);
   return value;
 }
 
 export function remove(feature, field) {
   if (field.kind === 'properties') {
-    deleteDomainValue(feature.properties, field.key);
+    deleteDomainValue(domainBag(feature), field.key);
     return;
   }
   deleteOsmTag(feature.tags, field.key);
-  if (field.kind === 'tag' && feature.properties)
-    deleteDomainValue(feature.properties, field.key);
+  deleteDomainValue(domainBag(feature), field.key);
 }
 
 /** Whether the field is present in its declared home. */
 export function has(feature, field) {
   return field.kind === 'properties'
-    ? hasDomainValue(feature.properties, field.key)
+    ? hasDomainValue(domainBag(feature), field.key)
     : hasOsmTag(feature.tags, field.key);
 }
 
 /**
- * Read the authoring view (`properties`), preserving an explicit empty value.
- * Only for author-state reads such as remembered defaults; OSM semantics must
- * use `read()`.
+ * Read the authoring view of a field: the tag value, the explicit clear, or
+ * the declared default. OSM semantics must still use `read()`; this entry is
+ * for panels, remembered defaults and any code that needs the author's choice.
  */
 export function readView(feature, field) {
-  return getDomainValue(feature.properties, field.key, fieldDefault(field));
+  if (field.kind === 'properties')
+    return getDomainValue(domainBag(feature), field.key, fieldDefault(field));
+  if (has(feature, field)) return read(feature, field);
+  const authored = getDomainValue(domainBag(feature), field.key, undefined);
+  const fallback = fieldDefault(field);
+  if (authored !== undefined) {
+    const sameAsDefault =
+      authored === fallback ||
+      (fallback !== undefined && String(authored) === String(fallback));
+    if (!sameAsDefault) return authored;
+  }
+  return fallback;
 }
 
 /**
@@ -266,12 +308,11 @@ export function domainPropertyMap(properties) {
 }
 
 /**
- * Thin accessor over a canonical-key object.
+ * Thin accessor over a raw-key object.
  *
- * Callers use raw OSM/domain keys (`name`, `flow`); the store owns the prefix.
- * This keeps the runtime representation namespaced while making direct prefix
- * spelling mistakes unnecessary. Use `OsmTagStore` for OSM tags and
- * `DomainPropertyStore` for editor-only domain values.
+ * Callers use raw OSM/domain keys (`name`, `flow`) and never spell a runtime
+ * prefix. Use `OsmTagStore` for OSM tags and `DomainPropertyStore` for
+ * editor-only domain values.
  */
 export class KeyStore {
   constructor(namespace, data = {}) {
@@ -326,7 +367,7 @@ export class KeyStore {
 
 export class OsmTagStore extends KeyStore {
   constructor(data = {}) {
-    super(OSM_NAMESPACE, data);
+    super('', data);
   }
 
   static fromRaw(rawTags) {
@@ -341,7 +382,7 @@ export class OsmTagStore extends KeyStore {
 
 export class DomainPropertyStore extends KeyStore {
   constructor(data = {}) {
-    super(OFMP_NAMESPACE, data);
+    super('', data);
   }
 
   static fromRaw(rawProperties) {

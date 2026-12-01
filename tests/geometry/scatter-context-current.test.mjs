@@ -19,6 +19,7 @@ import {
   preparedContext,
 } from "../../src/editor/scatter/context-geometry.js";
 import { createProject, addFeature } from "../../src/editor/model/model.js";
+import { setProperty } from "../../src/editor/model/properties.js";
 import { fillSnapshot } from "../../src/editor/fill/snapshot.js";
 import { stylePreset } from "../../src/editor/model/style-resource.js";
 import { areaIconVisible } from "../../src/editor/render/area-icon.js";
@@ -700,9 +701,9 @@ test("all three area-icon styles follow OSM hospital/parking rules and education
     assert.equal(visible(small, 17), true);
     assert.equal(visible(large, 13.99), false);
     assert.equal(visible(large, 14), true);
-    small.properties.parking = "street_side";
+    setProperty(small, "parking", "street_side");
     assert.equal(visible(small, 17), true);
-    small.properties.parking = "lane";
+    setProperty(small, "parking", "lane");
     assert.equal(visible(small, 17), true);
     assert.equal(visible(small, 18), true);
     assert.equal(
