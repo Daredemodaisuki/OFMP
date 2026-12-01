@@ -2,7 +2,8 @@ import { isTextFeature } from './catalog.js';
 import { nativeAssemblyRecords } from '../entities/native.js';
 import { domainBag, domainValueObject, isCanonicalOsmTags, osmTagObject, runtimeOsmTags, stripLegacyOsmPrefix } from '../entities/tag-keys.js';
 import { isAreaRing } from '../geometry/stitch.js';
-import { osmViewOf, propertyView } from './properties.js';
+import { osmViewOf } from './properties.js';
+import { detachFeature } from './detach.js';
 import { relationMembers } from './relation-model.js';
 import { relationAreaCategory, relationTypeOf } from './relation-catalog.js';
 import {
@@ -37,7 +38,7 @@ function cloneRuntimeProject(source) {
   const copy = structuredClone({ ...source, features: [] });
   copy.features = (source.features || []).map((feature) =>
     feature && Object.hasOwn(feature, '__ref')
-      ? { ...structuredClone(feature), properties: propertyView(feature) }
+      ? detachFeature(feature, { shape: 'runtime' })
       : structuredClone(feature),
   );
   return copy;

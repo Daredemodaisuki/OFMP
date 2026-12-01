@@ -1,5 +1,6 @@
 import { createProject, uid } from "../editor/model/model.js";
-import { domainBag, domainValueObject, read } from '../editor/entities/tag-keys.js';
+import { read } from '../editor/entities/tag-keys.js';
+import { detachFeature } from '../editor/model/detach.js';
 import { freeTag } from '../editor/model/field-schema.js';
 import {administrativeBoundaryIds,administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
 import {memberId} from '../editor/model/relation-model.js';
@@ -275,12 +276,9 @@ export function archivePlanetEdits(
       }
     }
     if (west===Infinity) continue;
-    const record = structuredClone(feature);
-    // The atlas is a file-shaped store: keep only the domain bag, never the
-    // computed `properties` view materialized by the clone.
-    const bag = domainValueObject(domainBag(feature));
-    if (Object.keys(bag).length) record.properties = bag;
-    else delete record.properties;
+    // The atlas is a file-shaped store: keep only authored domain values, never
+    // the computed `properties` view.
+    const record = detachFeature(feature, { shape: 'authored' });
     if (!record.holes?.length) delete record.holes;
     record.geoBounds = {west:west/QUANTUM,east:east/QUANTUM,south:south/QUANTUM,north:north/QUANTUM};
     atlas.features[record.id] = record;

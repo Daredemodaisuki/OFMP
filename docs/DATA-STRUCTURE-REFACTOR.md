@@ -1,11 +1,16 @@
 # OFMP 数据分层重构 · 实施说明
 
+> 最后更新：2026-12-02。本文是数据分层重构的总览与权威结论；更细的历史审计与关系/检查器开发记录保存在本地 `docs/dev/relation/`（不随本文发布），索引见 [§17](#17-相关开发文档索引)。
+
 本文完整说明 OFMP 从「扁平 `nodes + features` 数据」切换到「OSM 实体 / OFMP 原生实体 → 领域层 → 渲染层」三层数据模型的实现，包括：
 
 - 分层数据模型、`EntityRef`、`id` / `oid` 规则与磁盘格式 v6；
 - 通用 OSM relation：成员模型、索引、编辑、校验、渲染；
 - OFMP 原生实体与 Assembly（道路中心线、桥隧分段、站台、道岔、生成组、设施散布）；
 - 渲染层拆分与 `renderFields()` 读取入口；
+- 运行时 tags / `domainProperties` 的统一存储、显式清空与 detach 边界；
+- 旧版扁平档的图层分类、升级迁移与 OSM 导入分类；
+- 关系检查器、属性面板归属与装配体术语的现状；
 - OSM `.osm` XML 导入/导出与往返约束；
 - 运行时分层切换的调用链、迁移策略与实施中处理过的问题；
 - 当前进度、最新测试结果与已知边界。
@@ -291,6 +296,56 @@ render = {
 - 带 `extensions.svgSource` 的不可变几何跨撤销状态共享同一节点数组/节点对象，避免空间索引重建与大字符串重编码；
 - `flattenLayeredProject()` 可以把 v6 文件还原为扁平对象，仅用于旧数据迁移和外部平面数据。
 
+### 3.3 运行时 tags / properties 与 detach 边界
+
+运行时与持久化同形（2026-12-02 起）：**运行时 `tags`、`domainProperties` 与 `.ofmp` / `.osm` 一样使用原始 OSM 键**。`osm:` / `ofmp:` 前缀只出现在旧历史状态和旧命名快照里，由恢复边界一次性迁移。`osm:` 本身是合法的 OSM 键前缀，**不能**按“键以 `osm:` 开头”判断泄漏。
+
+#### 3.3.1 单字段只有一个家
+
+单字段读写统一走 [tag-keys.js](../src/editor/entities/tag-keys.js)：
+
+```js
+read(feature, field)        // 权威存储位置
+write(feature, field, value)
+remove(feature, field)
+has(feature, field)         // 存在性
+readView(feature, field)    // 作者视图，保留显式清空
+```
+
+- 字段描述符声明 `kind: "tag" | "properties" | "free"`；归属由描述符决定，不再用裸 key 查表推断；
+- `tag` / `free` 只写 `tags`；`properties`（领域字段）只写非枚举 `__domainBag`，普通记录上暴露为 `properties`；
+- `propertyView(feature)` 是只读计算视图（tag 值 + 域字段 + 默认值 + 显式清空），每次新建，不持久化；
+- 三态约定：缺失 = 默认值；`""` = 显式清空（存 `domainProperties[key] = ""`）；有值 = 正常值；
+- `JSON.stringify(handle)` 依赖非枚举 `toJSON` 物化视图；`structuredClone(handle)` / `{...handle}` 只复制可枚举属性，会静默丢掉 `__domainBag`。
+
+已知限制：默认值本来就是 `""` 的字段（如 `driving_side`）无法区分“默认”和“显式清空”；旧命名快照没有形状标记，恢复时统一剥一层前缀，是唯一残留歧义（该过渡期未发布）。
+
+#### 3.3.2 detach：跨边界必须显式选择形状
+
+统一入口 [detach.js](../src/editor/model/detach.js)：
+
+```js
+detachFeature(feature, { shape, id })
+materializeDetachedValues(feature, record, { shape })
+```
+
+| shape | properties 内容 | 用途 |
+| --- | --- | --- |
+| `runtime` | `propertyView(feature)`，含默认值 | 剪贴板、拆分/合并结果，之后会 `adoptFeature` |
+| `authored` | `domainValueObject(domainBag(feature))`，空则删除 | 文件形状、星球导入/截取、语义继承 |
+
+helper 只负责克隆、删 `__ref`、tags 转原始键、物化领域值；**不改 id/ref、不裁剪几何、不清理 `attachment` / `svgSource`**，这些仍由调用方处理。
+
+已复用：`cloneFeature()`、`cloneRuntimeProject()` 的 handle 分支、星球 `fileShape()`；并已迁移到 helper 的就地物化点包括 geometry 拆分/合并、area-operations、剪贴板、节点复制、行政边界切分、智能道路预览、road-metrics、星球归档、平行线应用、transfer。
+
+静态守卫：
+
+- [tag-keys.test.mjs](../tests/entities/tag-keys.test.mjs)：命名空间 helper 内部化、`stripLegacyOsmPrefix()` 仅用于恢复边界、禁止从 handle 读 `properties`；
+- [detach-boundaries.test.mjs](../tests/entities/detach-boundaries.test.mjs)：扫描裸 `structuredClone(feature|f)`，要求就近物化或命中白名单；
+- `{...handle}` 的静态检测尚未加入（大量合法的普通对象展开会误报），新增边界仍需人工确认。
+
+细节推导、迁移边界与测试清单见 [07-runtime-tag-properties-storage.md](dev/relation/07-runtime-tag-properties-storage.md) 的「与运行时前缀的关系」「统一约定」「测试现状」三节。
+
 ## 4. Assembly：原生实体的核心抽象
 
 OFMP 有一类“一个对象控制多个 OSM 实体”的数据，统一用 Assembly 表达：
@@ -537,6 +592,29 @@ relationsForCopy / pasteRelations
 ```
 
 所有命令都通过 `app.edit(transaction, label)` 执行，进入统一撤销栈。历史快照仍按扁平 `nodes + features` 压缩（维持增量 diff 能力），恢复后重新构造分层运行时，避免撤销把项目降级成扁平对象。
+
+### 6.4 关系检查器与属性面板（摘要）
+
+术语与显示规则（2026-11-30 决策）：
+
+- 统一使用**装配体**（assembly），不再新增「智能关系」说法；判定由 `nativeAssemblyKind()` 派生，智能道路 / 站台 / 道岔共用「装配体」药丸；
+- **能单独选中的对象才显示面板**；不能单独选中的派生部件点击归父级；
+- 选中、渲染、高亮分开：持久化的是选中对象与渲染数据，高亮属于表现层；
+- 命中暂不改，`hitFeature()` / `smartVisualHitAt()` / `hitRelation()` 保持现状。
+
+目标页签（[04-inspector-provider.md](dev/relation/04-inspector-provider.md)）：
+
+| 种类 | 页签 |
+| --- | --- |
+| 点 / 线 / 面 / 关系 | `对象` / `变换` / `图层/渲染` |
+| 道路 | `道路` / `对象` / `变换` / `图层/渲染`（只有道路有额外页） |
+
+- OSM 无关数据进「道路」页；名称、OSM 标签、父对象/成员/操作进「对象」页；高度与结构归「图层/渲染」页；
+- 对象页提供**语义模式**（下拉框 + 输入框）与**列表模式**（纯 `键 = 值` 标签列表）两种视图，同源编辑，切换不丢改动；
+- 分类标签（`category.osm`、关系 `type`）与派生标签（`oneway`、`admin_level`）只读；只有自由标签允许 `× · 删除标签`，语义/实体列只允许 `🗑 · 删除值`；
+- 未填完的自定义标签行在失焦切换时不提交；提交时只清理其他未填完的自定义行。
+
+现状：第一版面板结构已落地（[05-panel-ownership-and-assembly.md](dev/relation/05-panel-ownership-and-assembly.md)）。页签已是 `对象 / 变换 / 图层/渲染`（道路多一个 `道路` 页），控件归页优先读分区声明的 `data-inspector-page`，类名匹配只作迁移期兜底；对象页语义/标签列表两种视图已统一。把右栏面板改为“按对象种类注册分区”的统一入口（Inspector Provider）尚未开始，`panels()` 仍是显式刷新入口。术语细节见 [03-entity-kind.md](dev/relation/03-entity-kind.md)。
 
 ## 7. 渲染
 
@@ -879,6 +957,34 @@ project-api.js
 - `validateProject()` 保持严格/宽容两种模式；旧项目打开时先迁移再校验；
 - 不提供“另存为旧版”选项，避免能力倒挂。
 
+### 10.1 旧扁平档的分类与升级
+
+「旧版」指 `schemaVersion: 5` 的扁平档（`VERSION = 5`，无 `entities` 分层、无 `layered-schema.js`、无 `src/osm/`）。`package.json` 的版本号不可靠，判断新旧要看 `schemaVersion` 与是否存在 `entities.osm/ofmp`。
+
+旧档打开时，**主分类来自每个对象已保存的 `category`**，不会按 tags 重新匹配所有图层。只有以下历史迁移会改分类，顺序固定：
+
+1. 设施别名与退休分类（如 `aerialway_station_point` → `aerialway_station`，`parking_point` / `hospital` / `school` → `custom_point`）；
+2. 建筑子类型推断（仅 `schemaVersion < 6`，由 `tags.building` / `properties.building` 映射到细分建筑图层；`building=yes/no` 保持通用 `building`）；
+3. `category = boundary` → `boundary_*` 并补 `boundary=administrative` / `admin_level`；
+4. `label_poi` → `custom_point`；`svg_line` / `svg_polygon` → `svg_path`；
+5. 版本阶梯 v1→…→v5→v6 与 `dataModelVersion` → 2；
+6. 校验阶段只保证 `category` 可解析、`geometry` 与图层匹配，`ensureProperties()` 补默认值但**不改分类**。
+
+升级流程：
+
+```text
+读取 JSON
+  → validateProject()
+      ├ 已是 v6 分层：runtimeProject()
+      └ 旧扁平/v5：validateProjectData()（结构/关系/几何/样式迁移、建筑推断、版本阶梯）
+                    → toLayeredProject()（osmViewOf 语义投影）
+                    → runtimeProject()（生成运行时句柄）
+```
+
+OSM 导入与旧档升级共用 `catalog.osm` 匹配，但方向不同：导入按标签组合匹配图层（限定键越多越优先，未命中进 `custom_*` 并完整保留标签），分类结果只写 `domain.osmMeta.category`，不回写 tags；`place=*` 节点不自动转文字对象，避免丢失 `oid`。
+
+完整的旧档升级边界矩阵、OSM 导入分类矩阵、properties 写入审计与命名空间历史见 [06-legacy-layer-classification-and-migration.md](dev/relation/06-legacy-layer-classification-and-migration.md)。
+
 v5 → v6 迁移要点：
 
 1. 旧行政关系补成员镜像并合并为标准 `type=boundary`，写入 `extensions.administrative.placeId`；
@@ -889,9 +995,21 @@ v5 → v6 迁移要点：
 6. 星球窗口先兼容旧行政关系，再按成员筛选物化普通关系；
 7. 新增关系伪类别 `relation_*` 与最简默认样式；旧项目没有这些键时使用内置默认值，不强制写回。
 
-## 11. 实施进度（2026-11-29）
+## 11. 实施进度（2026-12-02）
 
 > 图例：`[x]` 已实现并有用例；`[ ]` 未完成或仍需收尾。
+
+### 阶段零 · 运行时 tags / properties 统一
+
+- [x] `properties` 不再单独存储，改为由 tags + 领域字段 + 默认值计算出的只读视图
+- [x] 绑定句柄不再暴露 `properties` 访问器，读取改用 `propertyView()`
+- [x] 运行时 tags 与文件一样使用原始键；不再给领域字段加 `ofmp:` 前缀
+- [x] 旧历史状态 / 旧命名快照的 `osm:` 前缀一次性迁移，合法 `osm:` 键原样往返
+- [x] 单字段读写统一走 `read/write/remove/has/readView`，字段描述符声明 `kind`
+- [x] `detachFeature` / `materializeDetachedValues` 统一克隆边界，`runtime` / `authored` 两种形状
+- [x] 静态守卫：`tag-keys.test.mjs`、`detach-boundaries.test.mjs`
+- [x] 保存/装载、历史、命名快照、星球 atlas 的形状不变量用例
+- [ ] `{...handle}` 的静态检测（当前靠人工确认）
 
 ### 阶段一 · 分层投影
 
@@ -916,6 +1034,9 @@ v5 → v6 迁移要点：
 - [x] 星球窗口物化成员可用的普通关系
 - [x] JOSM 风格关系拓扑检查：空关系、未知类型、环闭合/分叉/自交/重复线段、转向限制槽位与连接、站点顺序、重复关系
 - [ ] 关系列表多选与批量操作
+- [x] 带孔面 → `multipolygon` 关系迁移（旧 `feature.holes` 提升为 inner way + relation，导出直接写 relation）
+- [ ] 通用 `detachMultipolygon()`：多 inner 关系整体回退为简单面（与 §3.3.2 的 `detachFeature` 无关）
+- [ ] 移除剩余 `feature.holes` 读取路径，决定 `island` 是继续 `polygon + holes` 还是迁移为独立 land feature
 
 ### 阶段三 · 原生实体与 Assembly
 
@@ -951,34 +1072,32 @@ v5 → v6 迁移要点：
 - [ ] `.osm.gz` / `.osm.zip` / `.osm.bz2` / `.osm.xz` 压缩格式
 - [ ] 大文件流式解析（当前整文件驻留内存）
 
-## 12. 测试与验证（2026-11-29）
+## 12. 测试与验证（2026-12-02）
 
-### 全量单元套件
+### 官方单元套件
 
 ```text
 node --preserve-symlinks --preserve-symlinks-main --test --test-concurrency=4
-（scripts/test/run-suite.mjs 中的 200 个文件）
+（scripts/test/run-suite.mjs）
 
-用例 4619 / 通过 4577 / 失败 37 / 跳过 5 / 耗时 354.7s
+用例 4754 / 通过 4696 / 失败 0 / 跳过 58
 ```
 
-失败集合与重构前的基线（`80feaa1`）**一致，无新增失败**。分类：
-
-| 类别 | 代表文件 | 原因 |
-| --- | --- | --- |
-| 环境缺 fixture | `planet/terrain-fixtures`、`geometry/platform-saved-gap-current`、`render/osm-icon-simplification` | 仓库内缺少 `test-fixtures/*.tif`、`platform-gap-latest.json`、`osm-carto-source/point-audit.json` |
-| 既有渲染/样式矩阵 | `render/style-combination-matrix`、`land-outline-current`、`road-references`、`editor-mobile-style-current`、`revision`、`v2`、`zoom-and-rail-regressions`、`gray-style-and-structure`、`visibility-style-refinements`、`road-width-acceptance`、`osm-line-paint`、`osm-text-halo-source` | 既有样式基线未清零 |
-| 既有其他 | `model/file-workflows`、`geometry/land-passages-current`、`physical-rooms`、`scatter-point-revision-current`、`ui/text-types-and-copy` | 快捷键迁移、地形/散布等既有问题 |
+- `tests/model` 下仍有 4 个既存的 `overlap-revisions` 失败，不在官方套件内；
+- Electron `desktop-hit-priority` 通过；
+- Electron `desktop-engineering-defaults-current` 首次组合运行时，因鼠标悬停在测试区域导致原生下拉框未切换；移除干扰后单独复跑通过。
 
 ### 定向验证
 
-- [x] `tests/entities`：分层 schema、投影、运行时句柄、关系模型与索引全部通过
-- [x] `tests/osm`：导出策略、XML 往返、标签匹配全部通过
+- [x] `tests/entities`：分层 schema、投影、运行时句柄、关系模型、`tag-keys` / `detach-boundaries` 全部通过
+- [x] `tests/entities/runtime-file-shape-invariants`、`runtime-boundary-shape`：保存/装载、历史、命名快照、星球归档的原始键与作者值不变量
+- [x] `tests/entities/legacy-migration-matrix`（24 例）、`legacy-import-smoke`（4 例）：旧扁平档升级
+- [x] `tests/osm`：导出策略、XML 往返（含合法 `osm:` 键原样往返）、标签匹配全部通过
 - [x] `tests/render/relation-rendering`、`assembly-rendering`：关系/装配体叠加渲染通过
 - [x] `tests/model/relation-topology`：关系拓扑检查通过
 - [x] 智能道路关键回归通过
-- [x] `tests/render/editor-performance-contract.test.mjs` 13/13 通过（该用例直接使用 v6 运行时 `createProject()`，覆盖相机缓存与分层句柄的身份兼容）
-- [x] Electron 端到端：`desktop-hit-priority`、`desktop-engineering-defaults-current`、`desktop-radius-step-current` 通过（沙箱内可直接运行）
+- [x] `tests/render/editor-performance-contract.test.mjs` 13/13 通过（直接使用 v6 运行时 `createProject()`，覆盖相机缓存与分层句柄身份兼容）
+- [x] `npm run test:inspector-layout` 15 项、`tests/model/entity-kind.test.mjs` 3 项、`tests/render/selection-highlight.test.mjs` 3 项通过
 
 ## 13. 关键决策
 
@@ -993,6 +1112,8 @@ node --preserve-symlinks --preserve-symlinks-main --test --test-concurrency=4
 | D7 | 原生实体是否导出 | 原生记录本身不导出；按 `exportPolicy` 执行 flatten / skip / convertWithTags |
 | D8 | 关系渲染方式 | multipolygon 派生为几何再走现有渲染；route/restriction 走独立叠加层；Assembly 走原生渲染 |
 | D9 | OSM ID 如何与内部 ID 区分 | 内部 UUID 用 `id`，OSM 数据 id 单独用 `oid`；`oid = null` 未同步、负数待上传、正数服务器 ID；引用始终用 `id`/`EntityRef` |
+| D10 | 运行时 tags 是否保留 `osm:` 前缀 | 否。运行时 tags 与文件同为原始键；前缀只用于旧历史状态/命名快照的一次性迁移 |
+| D11 | 克隆 feature 时 properties 取什么 | 必须显式选择形状：`runtime` 取完整 `propertyView()`（含默认值，供重新绑定为运行时句柄）；`authored` 只取作者领域袋（供文件/继承） |
 
 > D1/D3 是最重要的约束：**OSM 实体必须保持纯净可导出；OFMP 的“一个对象控制多条 way”能力由原生 Assembly 承载。** 这样既不会把中心线伪装成 OSM way，也不会让核心层依赖渲染或领域数据。
 
@@ -1005,6 +1126,9 @@ node --preserve-symlinks --preserve-symlinks-main --test --test-concurrency=4
 - 新增关系/Assembly 在平面和星球模式下行为一致；星球窗口不会丢父关系或成员。
 - OSM 导入导出对同一份受支持数据满足“导出 → 导入 → 导出”稳定。
 - 任一字段只出现在一个权威层，不出现两份不同值。
+- 运行时 tags / `domainProperties` 与文件同形（原始键）；合法 `osm:` 键 import/export 与历史恢复均原样往返。
+- 所有 handle 克隆边界显式选择 `runtime` / `authored` 形状；裸 `structuredClone(feature)` 会被静态守卫拦截。
+- 旧扁平档迁移后分类、标签、作者值不丢；保存/装载只做无损归一化，不制造作者值。
 
 ## 15. JOSM 参考
 
@@ -1038,3 +1162,20 @@ node --preserve-symlinks --preserve-symlinks-main --test --test-concurrency=4
 > **运行时句柄（live handle）**：`project.features` 中按 EntityRef 绑定到三层记录的 feature 形对象；字段是 getter/setter，读写直接落到 entities/domain/render，避免同步副本。
 >
 > **物化窗口（planet window）**：星球模式中为局部编辑临时生成的米制项目。窗口关闭时写回 atlas。
+
+## 17. 相关开发文档索引
+
+`docs/dev/` 已被 `.gitignore` 忽略，以下文档仅保存在本地开发环境、不随本文发布；本文保留结论与摘要。
+
+| 文档 | 内容 |
+| --- | --- |
+| [relation/README.md](dev/relation/README.md) | 关系/检查器总索引、作者评审清单、验证命令与下一步 |
+| [01-holed-area-multipolygon.md](dev/relation/01-holed-area-multipolygon.md) | 带孔面迁移为 `multipolygon` 关系：存储、渲染、命令、迁移与测试 |
+| [02-layer-domains.md](dev/relation/02-layer-domains.md) | 图层点 / 线 / 面 / 其他分类与交互 |
+| [03-entity-kind.md](dev/relation/03-entity-kind.md) | 装配体术语、种类判定、选中/渲染/高亮分层 |
+| [04-inspector-provider.md](dev/relation/04-inspector-provider.md) | 检查器统一入口的目标页签、分区注册与分阶段落地 |
+| [05-panel-ownership-and-assembly.md](dev/relation/05-panel-ownership-and-assembly.md) | 属性面板归属、双编辑界面与装配体第一版实现 |
+| [06-legacy-layer-classification-and-migration.md](dev/relation/06-legacy-layer-classification-and-migration.md) | 旧扁平档分类逻辑、升级流程、边界矩阵与 properties 审计 |
+| [07-runtime-tag-properties-storage.md](dev/relation/07-runtime-tag-properties-storage.md) | 运行时 tags / properties 存储、只读视图与三态、前缀迁移与 detach 规约 |
+| [history-delta-smoke.md](dev/relation/history-delta-smoke.md) | 历史增量撤销冒烟与验证脚本 |
+| [undo-stale-node-window.md](dev/relation/undo-stale-node-window.md) | 撤销后 NodeWindow 过期问题（已修复）记录 |

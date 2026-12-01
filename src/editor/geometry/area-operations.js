@@ -6,7 +6,7 @@ import { ringCrossings, validArea } from './topology.js';
 import { areaRings } from './area-rings.js';
 import { pointInPolygon } from './line-math.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
-import { propertyView } from '../model/properties.js';
+import { detachFeature } from '../model/detach.js';
 import { pruneAdministrativeRelations } from '../model/administrative-semantics.js';
 import { migrateLegacyMultipolygonHoles } from '../relation/multipolygon.js';
 const clip = globalThis.polygonClipping;
@@ -101,10 +101,9 @@ export function applyAreaParts(p, parts, { keepOriginals = false, sourceIds = pa
 export function applyAreaResult(p, ids, result, { keepOriginals = false, preserveIds = [] } = {}) {
   const source = p.features.find((f) => f.id === ids[0]);
   if (!source) throw Error('主体对象已不存在');
-  const template = structuredClone(source),
+  const template = detachFeature(source, { shape: 'runtime' }),
     preserved = new Set(keepOriginals ? ids : preserveIds),
     removed = new Set(ids.filter((id) => !preserved.has(id)));
-  template.properties = propertyView(source);
   delete template.extensions?.svgSource;
   delete template.attachment;
   template.spans = [];

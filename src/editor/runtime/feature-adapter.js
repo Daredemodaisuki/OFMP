@@ -1,8 +1,8 @@
 import { isTextFeature } from '../model/catalog.js';
+import { detachFeature } from '../model/detach.js';
 import { ensureProperties, osmViewOf, propertyView } from '../model/properties.js';
 import {
   osmTagMap,
-  osmTagObject,
   read,
   runtimeOsmTags,
 } from '../entities/tag-keys.js';
@@ -312,21 +312,16 @@ const isHandle = (value) => value && typeof value === 'object' && Object.hasOwn(
 
 /**
  * Detach a feature from its live layer bindings and return a plain record that
- * callers may freely mutate before inserting it again. Handles are cloned
- * through their enumerable getters, so this works for bound and plain features.
+ * callers may freely mutate before inserting it again.
+ *
+ * Runtime shape: the computed author view is materialized explicitly because
+ * `structuredClone()` cannot see the non-enumerable domain bag.
  */
 export function cloneFeature(project, feature, { id } = {}) {
-  const record = structuredClone(feature);
-  delete record.__ref;
-  record.id = id ?? crypto.randomUUID();
-  // The computed view is not stored on the handle, so materialize it for the
-  // detached record; otherwise its editor-only values would be lost.
-  record.properties = propertyView(feature);
-  // Detached records are plain snapshots; live handles remain the only values
-  // backed by the three storage layers. Callers may freely mutate the clone or
-  // feed it back into adoptFeature.
-  if (record.tags) record.tags = osmTagObject(record.tags);
-  return record;
+  return detachFeature(feature, {
+    shape: 'runtime',
+    id: id ?? crypto.randomUUID(),
+  });
 }
 
 /**

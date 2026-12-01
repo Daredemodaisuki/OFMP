@@ -1,4 +1,4 @@
-import { isRoad } from '../editor/model/catalog.js';import { propertyView } from '../editor/model/properties.js';
+import { isRoad } from '../editor/model/catalog.js';import { detachFeature } from '../editor/model/detach.js';
 
 const profileLengths = [
   'forwardWidth', 'backwardWidth', 'medianWidth', 'sideWidth', 'sideGap',
@@ -89,8 +89,7 @@ export function roadMetricsForSave(project, originalById) {
   const features = project.features.map(feature => {
     const scale = planetRoadEditorScale(project, feature);
     if (scale === 1) return feature;
-    const portable = structuredClone(feature);
-    portable.properties = propertyView(feature);
+    const portable = detachFeature(feature, { shape: 'runtime' });
     transformRoadMetrics(portable, 1 / scale, originalById?.get(feature.id), physicalValue);
     authored = true;
     return portable;

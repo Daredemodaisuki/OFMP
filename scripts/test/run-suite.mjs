@@ -14,6 +14,7 @@ const files = [
   "tests/entities/runtime-adapter.test.mjs",
   "tests/entities/tag-keys.test.mjs",
   "tests/entities/runtime-file-shape-invariants.test.mjs",
+  "tests/entities/detach-boundaries.test.mjs",
   "tests/entities/relation-model.test.mjs",
   "tests/entities/relation-runtime.test.mjs",
   "tests/osm/export-policy.test.mjs",

@@ -3,6 +3,7 @@ import { copySmartRelationships, pasteSmartRelationships } from '../../smart-roa
 import { materializeSVG } from '../import/svg-source.js';
 import { uid, category, removeFeature, removeFeatures } from '../model/model.js';
 import { ensureProperties, propertyFields, applyPropertyView, propertyView } from '../model/properties.js';
+import { detachFeature } from '../model/detach.js';
 import { isRail, isRoad, osmHighway, defaultLevel } from '../model/catalog.js';
 import { lockNewRailway } from '../model/railway-lock.js';
 import { remapNodes } from './bridges.js';
@@ -240,16 +241,11 @@ export function transformObjects(p, ids, { center, scaleX = 1, scaleY = 1, rotat
 const isMultipolygon = (relation) =>
   relation?.type === 'multipolygon' || read(relation, freeTag('type')) === 'multipolygon';
 
-// Clipboard records are detached and file-shaped; strip runtime tag keys so a
-// paste never doubles the namespace.
-const clipboardFeature = (feature) => {
-  const copy = structuredClone(feature);
-  // Live handles no longer expose `properties`; the clipboard is file-shaped
-  // and must carry the computed view explicitly.
-  if (feature.__ref) copy.properties = propertyView(feature);
-  if (copy.tags) copy.tags = osmTagObject(copy.tags);
-  return copy;
-};
+// Clipboard records are detached and file-shaped. Live handles use the runtime
+// shape so the computed view survives the copy; plain records keep their
+// authored values only.
+const clipboardFeature = (feature) =>
+  detachFeature(feature, { shape: feature?.__ref ? 'runtime' : 'authored' });
 const clipboardRelation = (relation) => {
   const copy = structuredClone(relation);
   if (copy.tags) copy.tags = osmTagObject(copy.tags);

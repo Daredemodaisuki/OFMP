@@ -16,19 +16,13 @@ import { lockNewRailway } from '../editor/model/railway-lock.js';
 import { importScatterCoverage, localScatterCoverage } from './scatter-coverage.js';
 import { isRoad } from '../editor/model/catalog.js';
 import { planetRoadScale, transformRoadMetrics } from './road-metrics.js';
-import { domainBag, domainValueObject, isCanonicalOsmTags, osmTagObject } from '../editor/entities/tag-keys.js';
+import { detachFeature, materializeDetachedValues } from '../editor/model/detach.js';
 
-// A live handle carries runtime tag keys and a computed `properties` view.
-// Cloned records that cross into another runtime project must be file-shaped so
-// `adoptFeature` applies the key prefix exactly once.
-const fileShape = (original, record) => {
-  if (original?.tags && isCanonicalOsmTags(original.tags))
-    record.tags = osmTagObject(original.tags);
-  const bag = domainValueObject(domainBag(original));
-  if (Object.keys(bag).length) record.properties = bag;
-  else delete record.properties;
-  return record;
-};
+// A live handle carries a computed `properties` view backed by a non-enumerable
+// domain bag. Cloned records that cross into another project must be
+// file-shaped, so only authored domain values travel with the clone.
+const fileShape = (original, record) =>
+  materializeDetachedValues(original, record, { shape: 'authored' });
 
 export function transformFeatureFrame(feature, scale, offsetX = 0, offsetY = 0, roadScale = scale) {
   scale = Number.isFinite(Number(scale)) && Number(scale) > 0 ? Number(scale) : 1;
@@ -603,7 +597,7 @@ export function cropMap(source, box) {
     intact = new Set(),
     referenceIds = new Map();
   const add = (original, paths, parameters = null) => {
-    const f = fileShape(original, structuredClone(original));
+    const f = detachFeature(original, { shape: 'authored' });
     f.id = uid();
     delete f.attachment;
     if(!source.references.some(reference=>reference.id===f.extensions?.svgSource?.refId&&reference.svgMarkup))delete f.extensions?.svgSource;
@@ -642,7 +636,7 @@ export function cropMap(source, box) {
       if (!polarClip && !offset && (matchedPlacement || paths.every(path => path.every(q =>
         q.x >= box.x - tolerance && q.x <= box.x + box.w + tolerance &&
         q.y >= box.y - tolerance && q.y <= box.y + box.h + tolerance)))) {
-        const feature = fileShape(f, structuredClone(f));
+        const feature = detachFeature(f, { shape: 'authored' });
         for (const id of new Set([...(feature.nodes || []), ...(feature.holes || []).flat()])) {
           const point = source.nodes[id];
           const { geographic, ...rest } = point;
