@@ -7,6 +7,13 @@ import {
 } from '../model/relation-model.js';
 import { BASE_CATEGORIES } from '../model/catalog.js';
 import { relationAreaCategory } from '../model/relation-catalog.js';
+import { freeTag } from '../model/field-schema.js';
+import {
+  read,
+  osmTagObject,
+  replaceOsmTags,
+  replaceDomainValues,
+} from '../entities/tag-keys.js';
 
 const uid = () => crypto.randomUUID();
 const clone = (value) => value === undefined ? undefined : structuredClone(value);
@@ -62,7 +69,7 @@ export function createRelation(project, { id = uid(), tags = {}, members = [], n
 const hasBag = (value) =>
   Array.isArray(value) ? value.length > 0 : !!value && typeof value === 'object' ? Object.keys(value).length > 0 : false;
 const isMultipolygon = (relation) =>
-  relation?.type === 'multipolygon' || relation?.tags?.type === 'multipolygon';
+  relation?.type === 'multipolygon' || read(relation, freeTag('type')) === 'multipolygon';
 
 /** Another relation, assembly or smart object still owns this geometry. */
 function referencedElsewhere(project, relationId, wayId) {
@@ -185,7 +192,7 @@ export function collapseSingleOuterMultipolygon(project, relationId) {
   const category = placeholder || (base && base.geometry !== 'polygon')
     ? relationAreaCategory(relation) || 'custom_polygon'
     : relation.category;
-  const tags = { ...(relation.tags || {}) };
+  const tags = { ...osmTagObject(relation.tags) };
   delete tags.type;
 
   outer.category = category;
@@ -196,13 +203,13 @@ export function collapseSingleOuterMultipolygon(project, relationId) {
     outer.extensions = extensions;
   }
   outer.holes = [];
-  outer.name = relation.name || relation.tags?.name || '';
-  outer.properties = clone(relation.properties || {});
+  outer.name = relation.name || read(relation, freeTag('name')) || '';
+  replaceDomainValues((outer.properties ??= {}), relation.properties || {});
   outer.style = clone(relation.style || {});
   outer.styleRanges = clone(relation.styleRanges || []);
   outer.label = clone(relation.label || {});
   outer.display = clone(relation.display || {});
-  outer.tags = { ...(outer.tags || {}), ...tags };
+  replaceOsmTags((outer.tags ??= {}), { ...osmTagObject(outer.tags), ...tags });
   deleteRelation(project, relationId);
   return outer;
 }
@@ -285,7 +292,8 @@ export function reverseMembers(project, relationId) {
 export function setRelationTags(project, relationId, tags) {
   const relation = relationOf(project, relationId);
   if (isLegacyAdminRelation(relation)) throw legacyError();
-  relation.tags = { ...(tags || {}) };
+  relation.tags ??= {};
+  replaceOsmTags(relation.tags, tags || {});
   return relation.tags;
 }
 

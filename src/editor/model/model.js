@@ -37,6 +37,8 @@ import { normalizeProjectLineStyles,normalizeLineStyle } from './line-style-sche
 import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
 import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, isLayeredProject, toLayeredProject } from './layered-schema.js';
+import { read, readView, write, remove } from '../entities/tag-keys.js';
+import { freeTag } from './field-schema.js';
 import { memberId } from './relation-model.js';
 import { migrateLegacyMultipolygonHoles, migrateMultipolygonMemberGeometry, migratePlanetAtlasMultipolygonHoles } from '../relation/multipolygon.js';
 import { collapseSingleOuterMultipolygon } from '../relation/commands.js';
@@ -259,12 +261,12 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
     }
     for (const f of p.features) {
       if (!(f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category)))) continue;
-      const value = f.tags?.building || f.properties?.building;
-      const target = f.tags?.aeroway === 'terminal' ? 'airport_terminal' : buildingLayers.get(value);
+      const value = read(f, freeTag('building')) || readView(f, freeTag('building'));
+      const target = read(f, freeTag('aeroway')) === 'terminal' ? 'airport_terminal' : buildingLayers.get(value);
       if (target && target !== 'building') f.category = target;
       f.tags ??= {};
-      if (value) f.tags.building = value;
-      if (f.properties) delete f.properties.building;
+      if (value) write(f, freeTag('building'), value);
+      if (f.properties) remove(f, { kind: 'properties', key: 'building' });
     }
   }
   migratePlaceCatalog(p);
@@ -324,8 +326,10 @@ function validateProjectData(p, { tolerant = false, onWarning = () => {}, onRepa
   for(const f of p.features) {
     if(f.category==='boundary') {
       f.style={...structuredClone(p.styles.boundary||{}),...f.style};
-      f.category=boundaryCategory(f.properties?.admin_level||f.tags?.admin_level||8);
-      f.tags={...f.tags,boundary:'administrative',admin_level:String(category(f.category).osm.admin_level)};
+      f.category=boundaryCategory(readView(f,{kind:'properties',key:'admin_level'})||read(f,freeTag('admin_level'))||8);
+      f.tags ??= {};
+      write(f, freeTag('boundary'), 'administrative');
+      write(f, freeTag('admin_level'), String(category(f.category).osm.admin_level));
     }
     if(f.category==='label_poi') {
       f.style={...structuredClone(p.styles.label_poi||{}),...f.style};
@@ -609,7 +613,7 @@ export function pointFeatureAtNode(p, nodeId) {
   ) || null;
 }
 function addProjectFeature(p, categoryId, points, extra = {}) {
-  if(categoryId==='boundary')categoryId=boundaryCategory(extra.properties?.admin_level||extra.tags?.admin_level||8);
+  if(categoryId==='boundary')categoryId=boundaryCategory(readView(extra,{kind:'properties',key:'admin_level'})||read(extra,freeTag('admin_level'))||8);
   if(categoryId==='label_poi')categoryId='custom_point';
   if (legacySVGGeometry(categoryId)) {
     extra = { geometry: legacySVGGeometry(categoryId), ...extra };

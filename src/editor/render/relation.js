@@ -1,4 +1,6 @@
 import { osmRef } from '../entities/ref.js';
+import { read } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import { pointInPolygon } from '../geometry/line-math.js';
 import { closedRingNodes, stitchChains } from '../geometry/stitch.js';
 import { layerOpacity } from '../model/layer-opacity.js';
@@ -290,7 +292,7 @@ function labelMarkup(project, relation, geometry, scale) {
     const feature = (project?.features || []).find(
       (candidate) => candidate.geometry === 'point' && candidate.nodes?.[0] === item.node,
     );
-    const text = relation.tags?.name || relation.name || feature?.name || feature?.tags?.name;
+    const text = read(relation, freeTag('name')) || relation.name || feature?.name || read(feature, freeTag('name'));
     if (!text) return '';
     return `<text x="${item.point.x}" y="${item.point.y - 8 / scale}" font-size="${13 / scale}" fill="#333333" stroke="#ffffff" stroke-width="${3 / scale}" paint-order="stroke" text-anchor="middle">${esc(text)}</text>`;
   }).join('');

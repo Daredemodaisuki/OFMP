@@ -5,6 +5,10 @@ import { rings, allNodes } from './rings.js';
 import { materializeSVG } from '../import/svg-source.js';
 import { detachNode, remapNodes, splitSpans } from './bridges.js';
 import { category, uid, intersection } from '../model/model.js';
+import { replaceDomainValues, read, write } from '../entities/tag-keys.js';
+
+const ONEWAY = { kind: 'tag', key: 'oneway', defaultValue: 'no' };
+const FLOW = { kind: 'properties', key: 'flow', defaultValue: 'forward' };
 import { isRoad, isRail } from '../model/catalog.js';
 import { reverseDirection } from '../model/properties.js';
 import { localSnapWindows, spatialIndex } from './spatial-index.js';
@@ -340,10 +344,12 @@ export function mergeLines(p, a, b) {
     // Reorientation is an internal normalization needed to concatenate two
     // paths. Unlike the user's “reverse node order” command, it must preserve
     // the real-world travel direction while the stored node order changes.
-    if (feature.properties?.oneway === 'yes') feature.properties.oneway = '-1';
-    else if (feature.properties?.oneway === '-1') feature.properties.oneway = 'yes';
-    if (feature.properties?.flow === 'forward') feature.properties.flow = 'backward';
-    else if (feature.properties?.flow === 'backward') feature.properties.flow = 'forward';
+    const oneway = read(feature, ONEWAY);
+    if (oneway === 'yes') write(feature, ONEWAY, '-1');
+    else if (oneway === '-1') write(feature, ONEWAY, 'yes');
+    const flow = read(feature, FLOW);
+    if (flow === 'forward') write(feature, FLOW, 'backward');
+    else if (flow === 'backward') write(feature, FLOW, 'forward');
   };
   if (same(x.nodes[0], y.nodes.at(-1))) {
     orientForMerge(x);
@@ -360,7 +366,7 @@ export function mergeLines(p, a, b) {
   a.nodes = [...x.nodes, ...y.nodes.slice(1)];
   if(x.extensions?.administrativeManualEnds||y.extensions?.administrativeManualEnds)
     a.extensions={...a.extensions,administrativeManualEnds:{...(x.extensions?.administrativeManualEnds?.start?{start:true}:{}),...(y.extensions?.administrativeManualEnds?.end?{end:true}:{})}};
-  a.properties = x.properties;
+  replaceDomainValues((a.properties ??= {}), x.properties);
   a.spans = [...(x.spans || []), ...(y.spans || [])];
   for (const f of p.features) remapNodes(f, new Map([[discarded, joint]]));
   for (const r of p.relations)

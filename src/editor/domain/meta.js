@@ -1,10 +1,12 @@
 import { isTextFeature } from '../model/catalog.js';
 import { osmRef, ofmpRef } from '../entities/ref.js';
 import { nativeEntities } from '../entities/native.js';
+import { read } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import { relationAreaCategory, relationTypeOf } from '../model/relation-catalog.js';
 
 const displayName = (feature) =>
-  feature?.name && feature.name !== feature.tags?.name ? feature.name : undefined;
+  feature?.name && feature.name !== read(feature, freeTag('name')) ? feature.name : undefined;
 
 /**
  * Domain projection: category, display name and editor-only business fields.

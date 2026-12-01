@@ -1,4 +1,5 @@
 import { resolvedStyle, resolvedTextStyle } from '../../src/editor/model/style-resolver.js';
+import { setProperty } from '../../src/editor/model/properties.js';
 import { createProject } from "../fixtures/ordinary-project.mjs";
 import { webcrypto } from 'node:crypto';
 import { test } from 'node:test';
@@ -76,7 +77,8 @@ test('dragging a coincident node keeps the other road at its original coordinate
 });
 test('arrows repeat at equal arc-length intervals and size does not depend on road width', () => {
   const { p, f } = road();
-  f.properties.oneway = 'yes';
+  // 方向是 tag 字段：通过公共入口写入会同步 tags，箭头布局只读 tags。
+  setProperty(f, 'oneway', 'yes');
   p.styles.primary.arrowSpacingPx = 100;
   const a = arrowLayout(p, f, 2);
   assert.equal(a.length, 20);

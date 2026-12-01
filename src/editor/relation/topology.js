@@ -1,4 +1,6 @@
 import { relationTypeOf } from '../model/relation-catalog.js';
+import { read } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import { memberId, memberKey, relationMembers } from '../model/relation-model.js';
 import { relationConnectivity } from './tools.js';
 
@@ -88,7 +90,7 @@ export function relationTopologyIssues(project, relation, { members = null, type
         issues.push(issue('warning', 'boundary-multiple-label', '行政边界有多个 label 成员'));
       if (list.some((member) => member.role === 'label' && member.type !== 'node'))
         issues.push(issue('warning', 'boundary-label-type', 'label 成员必须是节点'));
-      if (!relation.tags?.admin_level)
+      if (!read(relation, freeTag('admin_level')))
         issues.push(issue('warning', 'boundary-missing-admin-level', '行政边界缺少 admin_level 标签'));
     }
   }

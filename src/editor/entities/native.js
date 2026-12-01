@@ -1,4 +1,6 @@
 import { isTextFeature } from '../model/catalog.js';
+import { read } from './tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import { osmRef, parseRef } from './ref.js';
 
 /**
@@ -105,7 +107,7 @@ const textRecord = (feature) => ({
   id: feature.id,
   kind: 'text',
   anchor: feature.nodes?.[0] ? osmRef('node', feature.nodes[0]) : null,
-  text: feature.name || feature.tags?.name || '',
+  text: feature.name || read(feature, freeTag('name')) || '',
   exportPolicy: feature.extensions?.exportPolicy || 'convertWithTags',
 });
 

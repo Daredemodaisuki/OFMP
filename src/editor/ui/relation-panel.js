@@ -11,6 +11,8 @@ import {
   memberKey,
   relationMembers,
 } from '../model/relation-model.js';
+import { read, osmTagObject, osmTagEntries } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import {
   addMembers,
   changeMemberRole,
@@ -74,7 +76,7 @@ function setAreaCategory(project, relation, categoryId) {
   const oldId = relationAreaCategory(live);
   const oldSemantics = oldId ? categorySemantics(oldId) : {};
   const nextSemantics = categoryId ? categorySemantics(categoryId) : {};
-  const tags = { ...(live.tags || {}) };
+  const tags = { ...osmTagObject(live.tags) };
   for (const [key, value] of Object.entries(oldSemantics))
     if (tags[key] === value && nextSemantics[key] !== value) delete tags[key];
   for (const [key, value] of Object.entries(nextSemantics)) tags[key] = value;
@@ -88,11 +90,11 @@ function memberLabel(project, member) {
     const feature = (project?.features || []).find(
       (item) => item.geometry === 'point' && item.nodes?.[0] === id,
     );
-    return feature?.name || feature?.tags?.name || `节点 ${shortId(id)}`;
+    return feature?.name || read(feature, freeTag('name')) || `节点 ${shortId(id)}`;
   }
   if (member.type === 'way') {
     const feature = featureOf(project, id);
-    return feature?.name || feature?.tags?.name || `线 ${shortId(id)}`;
+    return feature?.name || read(feature, freeTag('name')) || `线 ${shortId(id)}`;
   }
   if (member.type === 'relation') {
     const relation = (project?.relations || []).find((item) => item.id === id);
@@ -279,7 +281,7 @@ function listMarkup(project, relations, currentId, query) {
     if (!query) return true;
     const type = relationTypeOf(relation);
     const text = [
-      relation.name, type, typeLabel(type), relation.tags?.name, relation.tags?.ref,
+      relation.name, type, typeLabel(type), read(relation, freeTag('name')), read(relation, freeTag('ref')),
     ].filter(Boolean).join(' ').toLowerCase();
     return text.includes(query.toLowerCase());
   };
@@ -299,7 +301,7 @@ function listMarkup(project, relations, currentId, query) {
     const errors = issues.filter((issue) => issue.severity === 'error').length;
     return `<button type="button" class="relation-row ${relation.id === currentId ? 'active' : ''}" data-relation-row="${esc(relation.id)}">
       <span class="relation-type-dot" style="--relation-color:${esc(relationTypeColor(type))}"></span>
-      <strong>${esc(relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type))}</strong>
+      <strong>${esc(relation.name || read(relation, freeTag('name')) || read(relation, freeTag('ref')) || typeLabel(type))}</strong>
       <span class="relation-row-meta">${members.length} 成员${errors ? ` · ${errors} 错误` : ''}</span>
     </button>`;
   }).join('');
@@ -682,7 +684,7 @@ export function installRelationPanel(deps) {
     const members = relationMembers(p, relation);
     const issues = validateRelation(p, relation);
     const notes = `${legacy ? '<p class="relation-note">旧行政关系由行政工具维护，成员由地名和边界派生，不能直接编辑。</p>' : ''}${locked ? '<p class="relation-note">该关系所在图层已锁定，只能查看。</p>' : ''}`;
-    const title = relation.name || relation.tags?.name || relation.tags?.ref || typeLabel(type);
+    const title = relation.name || read(relation, freeTag('name')) || read(relation, freeTag('ref')) || typeLabel(type);
     const color = relationTypeColor(type);
     const badge = `<span class="relation-type-badge" style="--relation-color:${esc(color)}">${esc(typeLabel(type))}</span>`;
     const meta = `<p class="relation-row-meta">${members.length} 成员${issues.length ? ` · ${issues.length} 项校验提示` : ''}${locked ? ' · 已锁定' : ''}</p>`;
@@ -732,18 +734,18 @@ export function installRelationPanel(deps) {
     const tagHost = container.querySelector('.relation-tag-slot');
     if (tagHost) {
       const tagTarget = {
-        read: (key) => relation.tags?.[key] ?? '',
-        keys: () => Object.keys(relation.tags || {}).filter((key) => key !== 'type'),
+        read: (key) => read(relation, freeTag(key)) ?? '',
+        keys: () => osmTagEntries(relation.tags).map(([key]) => key).filter((key) => key !== 'type'),
         supports: () => true,
         write: (key, value) => {
           const live = relationOf(relation.id);
           if (!live) return;
-          setRelationTags(p, relation.id, { ...(live.tags || {}), [key]: value });
+          setRelationTags(p, relation.id, { ...osmTagObject(live.tags), [key]: value });
         },
         remove: (key) => {
           const live = relationOf(relation.id);
           if (!live) return;
-          const tags = { ...(live.tags || {}) };
+          const tags = { ...osmTagObject(live.tags) };
           delete tags[key];
           setRelationTags(p, relation.id, tags);
         },
@@ -789,7 +791,7 @@ export function installRelationPanel(deps) {
         const bounds = button.getBoundingClientRect();
         return showMenu(
           candidates.map((item) => ({
-            label: item.name || item.tags?.name || typeLabel(relationTypeOf(item)),
+            label: item.name || read(item, freeTag('name')) || typeLabel(relationTypeOf(item)),
             action: () =>
               deps.edit(
                 () => addMembers(p, item.id, [{ type: 'relation', ref: relation.id, role: '' }]),

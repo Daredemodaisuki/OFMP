@@ -1,4 +1,6 @@
 import { osmCategoryFor } from './osm-tags.js';
+import { read, osmTagObject } from '../entities/tag-keys.js';
+import { freeTag } from './field-schema.js';
 
 /**
  * Relation type and role catalogue.
@@ -70,7 +72,7 @@ export const relationTypeOf = (relation) => {
     (relation.a !== undefined || relation.b !== undefined)
   )
     return ADMIN_RELATION;
-  return relation?.tags?.type || relation?.type || null;
+  return read(relation, freeTag('type')) || relation?.type || null;
 };
 
 /**
@@ -82,7 +84,7 @@ export function relationAreaCategory(relation) {
   if (relationTypeOf(relation) !== 'multipolygon') return null;
   if (relation.category && relation.category !== 'multipolygon' &&
       !String(relation.category).startsWith('relation_')) return relation.category;
-  const category = osmCategoryFor(relation.tags || {}, 'polygon');
+  const category = osmCategoryFor(osmTagObject(relation.tags), 'polygon');
   return category === 'custom_polygon' ? null : category;
 }
 

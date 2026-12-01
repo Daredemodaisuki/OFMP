@@ -109,7 +109,8 @@ test('ordinary two-way arrows inherit global side and one-way arrows keep their 
   p.extensions.display.drivingSide='right';const a=arrowLayout(p,f,2);p.extensions.display.drivingSide='left';const b=arrowLayout(p,f,2);
   assert.ok(a.length);assert.deepEqual(a.map(m=>({x:m.x,angle:m.angle})),b.map(m=>({x:m.x,angle:m.angle})));for(let i=0;i<a.length;i++)assert.ok(Math.abs(a[i].y+b[i].y-200)<1e-8);
   for(const direction of ['yes','-1']){
-    f.properties.oneway=direction;p.extensions.display.drivingSide='right';const right=arrowLayout(p,f,2);
+    // oneway 是 tag 字段，测试应通过公共写入入口模拟真实编辑；属性箭头渲染只读 tags。
+    setProperty(f,'oneway',direction);p.extensions.display.drivingSide='right';const right=arrowLayout(p,f,2);
     p.extensions.display.drivingSide='left';assert.deepEqual(arrowLayout(p,f,2),right,'handedness cannot reverse an ordinary one-way road');
   }
 });

@@ -1,4 +1,6 @@
 import { createEntityIndex } from '../entities/index.js';
+import { read } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import { RELATION_ROLES, relationTypeOf } from '../model/relation-catalog.js';
 import { memberId, memberKey, relationMembers } from '../model/relation-model.js';
 import { buildRelationIndex, relationCycles } from './index.js';
@@ -16,11 +18,12 @@ export function validateRelation(project, relation, { index, entityIndex, cycles
   if (!relation?.id) return [issue('error', 'missing-relation-id', '关系缺少 id')];
 
   const type = relationTypeOf(relation);
-  if (relation.type && relation.tags?.type && relation.type !== relation.tags.type)
+  const tagType = read(relation, freeTag('type'));
+  if (relation.type && tagType && relation.type !== tagType)
     issues.push(issue(
       'warning',
       'conflicting-type',
-      `关系 type=${relation.type} 与 tags.type=${relation.tags.type} 不一致`,
+      `关系 type=${relation.type} 与 tags.type=${tagType} 不一致`,
     ));
   const members = relationMembers(project, relation);
   const entities = entityIndex || createEntityIndex(project);

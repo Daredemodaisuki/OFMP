@@ -11,6 +11,12 @@ import { gradeLookup } from '../geometry/structure-grade.js';
 import { roadPaintOrder } from '../state/settings.js';
 import { directionVisible } from './scale.js';
 import { category } from '../model/model.js';
+import { read } from '../entities/tag-keys.js';
+import { resolveField, freeTag } from '../model/properties.js';
+
+const fieldOf = (feature, key) =>
+  resolveField(feature.category, key) || freeTag(key);
+const onewayOf = (feature) => read(feature, fieldOf(feature, 'oneway'));
 import { multipolygonMemberWayIds } from './relation.js';
 import { labelMetrics } from '../model/catalog.js';
 import { isRoad } from '../model/catalog.js';
@@ -64,7 +70,7 @@ const displayLevelMax = (p, feature) => {
 import { isTextFeature as isLabelFeature } from '../model/catalog.js';
 const labelText = (feature, zoom = Infinity) => {
   const name = String(feature?.name || '').trim(),
-    ref = String(feature?.properties?.ref || '').trim();
+    ref = String((feature ? read(feature, fieldOf(feature, 'ref')) : '') || '').trim();
   if (feature?.category !== 'motorway_junction') return name;
   if (zoom < 14) return ref || name;
   if (zoom >= 14 && name && ref) return `${name}\n${ref}`;
@@ -103,7 +109,7 @@ function minimumLabelZoom(project, feature, options, priority) {
 export const labelVisibleAtZoom = (p, feature, zoom, scale = 2 ** zoom / 156543.033928, renderOptions = {}) => {
   if(featureOpacity(p,feature)<=0)return false;
   if (!objectVisibleAtZoom(p, feature, zoom)) return false;
-  if (feature.geometry === 'line' && feature.properties?.ref) {
+  if (feature.geometry === 'line' && read(feature, fieldOf(feature, 'ref'))) {
     const ref = roadReferenceOptions(resolvedStyle(p, feature, zoom).roadRef, zoom);
     if (ref?.enabled && zoom >= (ref.minZoom ?? 0) && zoom <= (ref.maxZoom ?? 24)) return true;
   }
@@ -220,18 +226,18 @@ export function arrowLayout(
 ) {
   const config = settings(p);
   if (f.extensions?.displayUnion) return [];
-  if (!isStyledRoad(p, f, osmZoom(scale)) || !['yes', '-1', 'no'].includes(f.properties?.oneway)) return [];
+  if (!isStyledRoad(p, f, osmZoom(scale)) || !['yes', '-1', 'no'].includes(onewayOf(f))) return [];
   // An undivided smart road is a single shared carriageway.  It has no
   // directional lanes to annotate, even though its materialized path uses
   // `oneway: no` for ordinary road semantics.
   const parentId = f.extensions?.smartPart?.parent;
   const smartParent = parentId && (p.smartParents?.get?.(parentId) || p.features?.find((item) => item.id === parentId));
-  if (f.properties?.oneway === 'no' && smartParent?.extensions?.smartRoad?.mode === 'undivided') return [];
+  if (onewayOf(f) === 'no' && smartParent?.extensions?.smartRoad?.mode === 'undivided') return [];
   if (!cacheHidden && !directionVisible(scale, config.arrowMinZoom)) return [];
   const grade = gradeLookup(f);
   const width = roadWidth(p, f, scale),
     arrowColor = resolvedStyle(p, f, osmZoom(scale)).arrowColor || '#596660',
-    two = f.properties.oneway === 'no';
+    two = onewayOf(f) === 'no';
   const points = featurePoints(p, f),
     path = measure(points),
     spacing = (resolvedStyle(p, f, osmZoom(scale)).arrowSpacingPx || config.arrowSpacingPx) / scale;
@@ -287,7 +293,7 @@ export function arrowLayout(
     if (Math.abs((sharp[low] ?? Infinity) - d) < 16 / scale || Math.abs((sharp[low - 1] ?? -Infinity) - d) < 16 / scale)
       continue;
     const q = atDistance(path, d),
-      sign = two ? (index % 2 === 0 ? 1 : -1) : f.properties.oneway === '-1' ? -1 : 1,
+      sign = two ? (index % 2 === 0 ? 1 : -1) : onewayOf(f) === '-1' ? -1 : 1,
       offset = two ? (width / 4) * sign * (drivingSide(p, f) === 'left' ? -1 : 1) : 0;
     const mark = {
       x: q.x - q.uy * offset,
@@ -371,7 +377,7 @@ export function labelLayout(p, features, scale, viewport = null, revision = null
       if (!objectVisibleAtZoom(p, feature, zoom)) return [];
       const textName = labelText(feature, zoom);
       const boundary = administrativeIndex && isAdministrativeBoundary(feature, p);
-      const hasRef = feature.geometry === 'line' && String(feature.properties?.ref || '').trim();
+      const hasRef = feature.geometry === 'line' && String(read(feature, fieldOf(feature, 'ref')) || '').trim();
       if (!textName && !boundary && !hasRef) return [];
       const resolved = resolvedTextStyle(p, feature, zoom);
       const options = boundary ? administrativeTextStyle(p, feature.category, resolved) : resolved;
@@ -861,7 +867,7 @@ export class VectorTileCache {
   appendSourcePoints(project, revision) {
     const fromRevision = this.sourceRevision, start = this.sourceLength;
     const appended = this.appendSourceFeatures(project, revision, true);
-    this.pointAppend = appended && project.features.slice(start).every((f) => !f.name && !f.properties?.ref)
+    this.pointAppend = appended && project.features.slice(start).every((f) => !f.name && !read(f, fieldOf(f, 'ref')))
       ? { project, fromRevision, revision } : null;
     return appended;
   }
@@ -881,7 +887,7 @@ export class VectorTileCache {
     }
     // As for an icon-only append, there is no text collision candidate to
     // remove, so the exact previous label layout is still usable.
-    this.pointAppend = !feature.name && !feature.properties?.ref
+    this.pointAppend = !feature.name && !read(feature, fieldOf(feature, 'ref'))
       ? { project, fromRevision: this.sourceRevision, revision } : null;
     this.sourceLength = project.features.length;
     this.sourceRevision = revision;

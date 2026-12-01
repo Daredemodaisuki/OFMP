@@ -679,7 +679,8 @@ test("fill snapshots preserve building identity, background banks and grade/roun
       { x: 300, y: 200 },
     ],
     {
-      properties: { junction: "roundabout" },
+      // junction 是自由 OSM 标签，按字段归属存 tags；填充分快照只从 tags 读取。
+      tags: { junction: "roundabout" },
       extensions: { smartRoad: { enabled: false } },
     },
   );

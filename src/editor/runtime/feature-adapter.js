@@ -1,5 +1,7 @@
 import { isTextFeature } from '../model/catalog.js';
 import { ensureProperties, osmViewOf } from '../model/properties.js';
+import { osmTagMap, read } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import { ofmpRef, osmRef, parseRef } from '../entities/ref.js';
 import { entityRecord, listRefs, removeEntity } from './layered-runtime.js';
 
@@ -55,36 +57,37 @@ function bindExtras(feature, domain) {
 }
 
 function bindOsmTags(feature, tags, domain = null) {
+  const map = osmTagMap(tags);
   define(feature, 'tags', () => tags, (value) => {
     Object.keys(tags).forEach((key) => delete tags[key]);
     Object.assign(tags, value || {});
   });
   define(feature, 'level', () => {
-    const level = Number.parseInt(tags.layer, 10);
+    const level = Number.parseInt(map.get('layer'), 10);
     return Number.isFinite(level) ? level : 0;
   }, (value) => {
-    if (!Number.isFinite(value) || value === 0) delete tags.layer;
-    else tags.layer = String(value);
+    if (!Number.isFinite(value) || value === 0) map.delete('layer');
+    else map.set('layer', String(value));
   });
   define(feature, 'structure', () =>
-    domain?.structure ?? (tagPresent(tags.tunnel) ? 'tunnel' : tagPresent(tags.bridge) ? 'bridge' : 'ground'), (value) => {
+    domain?.structure ?? (tagPresent(map.get('tunnel')) ? 'tunnel' : tagPresent(map.get('bridge')) ? 'bridge' : 'ground'), (value) => {
     if (value === 'elevated') {
       // Legacy synonym used by footbridges; OSM still only knows bridge=yes.
       if (domain) domain.structure = 'elevated';
-      tags.bridge = 'yes';
-      delete tags.tunnel;
+      map.set('bridge', 'yes');
+      map.delete('tunnel');
     } else if (value === 'bridge') {
       if (domain) delete domain.structure;
-      tags.bridge = 'yes';
-      delete tags.tunnel;
+      map.set('bridge', 'yes');
+      map.delete('tunnel');
     } else if (value === 'tunnel') {
       if (domain) delete domain.structure;
-      tags.tunnel = 'yes';
-      delete tags.bridge;
+      map.set('tunnel', 'yes');
+      map.delete('bridge');
     } else {
       if (domain) delete domain.structure;
-      delete tags.bridge;
-      delete tags.tunnel;
+      map.delete('bridge');
+      map.delete('tunnel');
     }
   });
 }
@@ -111,7 +114,7 @@ function bindWay(project, ref) {
   define(feature, 'oid', () => entity.oid ?? null, (value) => { entity.oid = value; });
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
   bindOsmTags(feature, entity.tags, domain);
-  define(feature, 'name', () => domain.displayName ?? entity.tags.name ?? '', (value) => { domain.displayName = value; });
+  define(feature, 'name', () => domain.displayName ?? read(feature, freeTag('name')) ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'spans', () => (spanOwner.spans ??= []), (value) => { spanOwner.spans = value || []; });
   define(feature, 'routeMembers', () => (domain.routeMembers ??= []), (value) => { domain.routeMembers = value || []; });
@@ -154,7 +157,7 @@ function bindPoint(project, ref) {
   define(feature, 'oid', () => entity.oid ?? null, (value) => { entity.oid = value; });
   define(feature, 'osm', () => entity.osm ?? null, (value) => { entity.osm = value; });
   bindOsmTags(feature, domain.tags, domain);
-  define(feature, 'name', () => domain.displayName ?? domain.tags.name ?? '', (value) => { domain.displayName = value; });
+  define(feature, 'name', () => domain.displayName ?? read(feature, freeTag('name')) ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'spans', () => [], () => {});
   define(feature, 'routeMembers', () => [], () => {});
@@ -242,7 +245,7 @@ function bindAssembly(project, ref) {
   define(feature, 'oid', () => null, () => {});
   define(feature, 'osm', () => null, () => {});
   define(feature, 'tags', () => domain.tags, (value) => { domain.tags = value || {}; });
-  define(feature, 'name', () => domain.displayName ?? domain.tags.name ?? '', (value) => { domain.displayName = value; });
+  define(feature, 'name', () => domain.displayName ?? read(feature, freeTag('name')) ?? '', (value) => { domain.displayName = value; });
   define(feature, 'properties', () => domain.properties, (value) => { domain.properties = value || {}; });
   define(feature, 'level', () => domain.level ?? 0, (value) => { domain.level = value; });
   define(feature, 'structure', () => domain.structure ?? 'ground', (value) => { domain.structure = value; });
@@ -456,7 +459,7 @@ export function adoptFeature(project, record, { invalidate = true, siblings = nu
     const nodeId = record.nodes?.[0] ?? null;
     project.entities.ofmp.texts[id] = {
       id, kind: 'text', anchor: nodeId ? osmRef('node', nodeId) : null,
-      text: record.name || tags.name || '',
+      text: record.name || osmTagMap(tags).get('name') || '',
       exportPolicy: record.extensions?.exportPolicy || 'convertWithTags',
     };
     project.domain.ofmpMeta[ofmpRef('text', id)] = {

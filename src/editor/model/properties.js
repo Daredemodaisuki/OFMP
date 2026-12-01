@@ -1,320 +1,39 @@
-import { isRoad, isRail, osmHighway } from './catalog.js';
-import { LABEL_DEFAULT_PLACE, LABEL_TYPES, BASE_CATEGORIES } from './catalog.js';
+import { LABEL_DEFAULT_PLACE, LABEL_TYPES } from './catalog.js';
+import { isRail } from './catalog.js';
 import { syncSmartRoadProperty } from '../../smart-roads/model/member-properties.js';
 import { adminLevel, isAdministrativePlace } from './administrative-semantics.js';
-// Semantic data is separate from paint styles. Unknown keys survive category changes.
-const field = (key, label, type = 'text', options = null, defaultValue = '') => ({
-  key,
-  label,
-  type,
-  options,
-  defaultValue,
-});
-const common = [field('ref', '编号'), field('description', '备注')];
-const direction = field(
-  'oneway',
-  '通行方向',
-  'select',
-  [
-    ['', '不显示'],
-    ['no', '双向'],
-    ['yes', '单向 · 沿绘制方向'],
-    ['-1', '单向 · 逆绘制方向'],
-  ],
-  'no',
-);
-const trafficSide = field(
-  'driving_side',
-  '行驶侧',
-  'select',
-  [
-    ['', '遵循全局'],
-    ['right', '靠右行驶'],
-    ['left', '靠左行驶'],
-  ],
-  '',
-);
-const access = field(
-  'access',
-  '通行权限',
-  'select',
-  [
-    ['yes', '开放'],
-    ['destination', '仅目的地通行'],
-    ['private', '私人'],
-    ['no', '禁止'],
-  ],
-  'yes',
-);
-const roads = new Set(['motorway', 'primary', 'secondary', 'street', 'path']);
-const transit = new Set(['metro', 'ferry']);
-function allPropertyFields(id) {
-  if (isRoad(id)) {
-    const pedestrian = ['pedestrian', 'footway', 'path', 'steps', 'bridleway'].includes(id);
-    return [
-      ...common,
-      field('highway', 'OSM 道路类型', 'text', null, osmHighway(id)),
-      // Direction belongs to every road path.  A footway normally keeps the
-      // neutral default, but it is still a real path and may be made one-way
-      // by the mapper just like a service road or carriageway.
-      { ...direction, defaultValue: pedestrian ? '' : id.endsWith('_link') ? 'yes' : 'no' },
-      ...(!pedestrian
-        ? [
-            trafficSide,
-            field('lanes', '总车道数', 'integer', null, id === 'motorway' ? 4 : 2),
-            field('maxspeed', '限速 / km/h', 'number', null, null),
-          ]
-        : []),
-      field(
-        'surface',
-        '路面',
-        'select',
-        [
-          ['asphalt', '沥青'],
-          ['concrete', '混凝土'],
-          ['paving_stones', '铺砖'],
-          ['gravel', '碎石'],
-          ['unpaved', '未铺装'],
-        ],
-        id === 'path' ? 'paving_stones' : 'asphalt',
-      ),
-      access,
-      field(
-        'lit',
-        '照明',
-        'select',
-        [
-          ['yes', '有'],
-          ['no', '无'],
-          ['unknown', '未指定'],
-        ],
-        'unknown',
-      ),
-    ];
-  }
-  if (isRail(id) && id !== 'metro')
-    return [
-      ...common,
-      field(
-        'highspeed',
-        '高速铁路',
-        'select',
-        [
-          ['yes', '是'],
-          ['no', '否'],
-        ],
-        id === 'rail_highspeed' ? 'yes' : 'no',
-      ),
-      field('gauge', '轨距 / mm', 'number', null, id === 'narrow_gauge' ? 1000 : 1435),
-      field(
-        'electrified',
-        '电气化',
-        'select',
-        [
-          ['contact_line', '接触网'],
-          ['rail', '第三轨'],
-          ['no', '无'],
-          ['unknown', '未指定'],
-        ],
-        'unknown',
-      ),
-      field(
-        'usage',
-        '用途',
-        'select',
-        [
-          ['main', '干线'],
-          ['branch', '支线'],
-          ['industrial', '工业线'],
-        ],
-        id === 'rail_branch' ? 'branch' : id === 'rail_industrial' ? 'industrial' : 'main',
-      ),
-      field('operator', '运营者'),
-      field('maxspeed', '限速 / km/h', 'number', null, null),
-    ];
-  if (transit.has(id))
-    return [
-      ...common,
-      ...(id === 'ferry' ? [direction, trafficSide] : []),
-      field('operator', '运营者'),
-      field('from', '起点'),
-      field('to', '终点'),
-      field(
-        'service',
-        '运营状态',
-        'select',
-        [
-          ['active', '运营'],
-          ['construction', '建设中'],
-          ['proposed', '规划中'],
-          ['disused', '停运'],
-        ],
-        'active',
-      ),
-      field('interval', '班次间隔 / 分钟', 'number', null, null),
-    ];
-  if (id === 'metro_station' || id === 'rail_station')
-    return [
-      ...common,
-      field('operator', '运营者'),
-      field('network', '所属路网'),
-      field('lines', '经过线路，逗号分隔'),
-      field(
-        'station',
-        '车站类型',
-        'select',
-        [
-          ...(id === 'metro_station' ? [['subway', '地铁站']] : []),
-          ['station', '普通站'],
-          ['interchange', '换乘站'],
-          ['halt', '乘降所'],
-        ],
-        id === 'metro_station' ? 'subway' : 'station',
-      ),
-      field(
-        'wheelchair',
-        '无障碍设施',
-        'select',
-        [
-          ['yes', '有'],
-          ['no', '无'],
-          ['unknown', '未指定'],
-        ],
-        'unknown',
-      ),
-    ];
-  if (['building', 'house', 'apartments', 'warehouse'].includes(id) || id.startsWith('building_'))
-    return [
-      ...common,
-      field('building:levels', '楼层', 'integer', null, 2),
-      field('height', '高度 / m', 'number', null, null),
-      access,
-    ];
-  if (id === 'tree')
-    return [
-      ...common,
-      field(
-        'leaf_type',
-        '树叶类型',
-        'select',
-        [
-          ['broadleaved', '阔叶'],
-          ['needleleaved', '针叶'],
-          ['mixed', '混合'],
-        ],
-        'broadleaved',
-      ),
-      field('height', '高度 / m', 'number', null, null),
-      field('species', '树种'),
-    ];
-  if (id === 'parking')
-    return [
-      ...common,
-      access,
-      field(
-        'parking',
-        '停车场类型',
-        'select',
-        [
-          ['surface', '地面停车场'],
-          ['underground', '地下停车场'],
-          ['multi-storey', '立体停车场'],
-          ['street_side', '路边停车位'],
-          ['lane', '车道停车位'],
-        ],
-        'surface',
-      ),
-    ];
-  if (id === 'education')
-    return [
-      ...common,
-      field(
-        'education',
-        '教育类型',
-        'select',
-        [
-          ['school', '中小学'],
-          ['university', '大学'],
-          ['college', '学院'],
-          ['kindergarten', '幼儿园'],
-        ],
-        'school',
-      ),
-      field('operator', '管理者'),
-    ];
-  if (['river', 'stream', 'canal', 'drain', 'ditch', 'water', 'sea', 'reservoir'].includes(id))
-    return [
-      ...common,
-      field(
-        'intermittent',
-        '季节性水体',
-        'select',
-        [
-          ['no', '常年'],
-          ['yes', '季节性'],
-        ],
-        'no',
-      ),
-      ...(['river', 'stream', 'canal', 'drain', 'ditch'].includes(id)
-        ? [
-            field(
-              'flow',
-              '水流方向',
-              'select',
-              [
-                ['forward', '沿绘制方向'],
-                ['backward', '逆绘制方向'],
-                ['unknown', '未指定'],
-              ],
-              'forward',
-            ),
-          ]
-        : [
-            field(
-              'water',
-              '水体类型',
-              'select',
-              [
-                ['lake', '湖泊'],
-                ['reservoir', '水库'],
-                ['pond', '池塘'],
-                ['sea', '海洋'],
-              ],
-              id === 'sea' ? 'sea' : id === 'reservoir' ? 'reservoir' : 'lake',
-            ),
-          ]),
-    ];
-  if (id === 'boundary' || id?.startsWith('boundary_'))
-    return [
-      ...common,
-      field(
-        'disputed',
-        '是否争议边界',
-        'select',
-        [
-          ['no', '否'],
-          ['yes', '是'],
-        ],
-        'no',
-      ),
-    ];
-  if (LABEL_TYPES.some((item) => `label_${item.id}` === id))
-    return [...common, field('population', '人口', 'integer', null, null)];
-  return [...common, access, field('operator', '管理者')];
-}
-const builtInSemantics = new Map(BASE_CATEGORIES.map((layer) => [layer.id, layer.osm]));
-// Property keys that have a direct OSM tag equivalent. Everything else is
-// editor-only and belongs in domainProperties.
-const OSM_PROPERTY_KEYS = new Set([
-  'ref', 'description', 'oneway', 'driving_side', 'highway', 'lanes', 'maxspeed',
-  'surface', 'access', 'lit', 'highspeed', 'gauge', 'electrified', 'usage',
-  'operator', 'service', 'wheelchair', 'building:levels', 'height', 'leaf_type',
-  'species', 'parking', 'intermittent', 'water', 'population', 'place', 'admin_level',
-]);
-for (const layer of BASE_CATEGORIES)
-  for (const key of Object.keys(layer.osm || {})) OSM_PROPERTY_KEYS.add(key);
-export const isOsmPropertyKey = (key) => OSM_PROPERTY_KEYS.has(key);
+import {
+  osmTagObject,
+  osmTagMap,
+  replaceDomainValues,
+  read,
+  write,
+  remove,
+  has,
+  readView,
+} from '../entities/tag-keys.js';
+import {
+  allPropertyFields,
+  categorySemantics,
+  propertyFields,
+  freeTag,
+  hasBuiltInSemantics,
+} from './field-schema.js';
+
+// 字段定义已下沉到 field-schema.js；这里继续 re-export，保持现有 import 路径兼容。
+export {
+  allPropertyFields,
+  categorySemantics,
+  propertyFields,
+  resolveField,
+  freeTag,
+  isOsmPropertyKey,
+} from './field-schema.js';
+
 const tagValue = (value) => (typeof value === 'string' ? value : String(value));
+const tagField = (key, defaultValue) => ({ kind: 'tag', key, defaultValue });
+const viewField = (key, defaultValue) => ({ kind: 'properties', key, defaultValue });
+
 /**
  * Build the persisted OSM view of a feature record.
  *
@@ -328,76 +47,68 @@ const tagValue = (value) => (typeof value === 'string' ? value : String(value));
  * rewritten by merely opening a file.
  */
 export function osmViewOf(record) {
-  const tags = { ...(record.tags || {}) };
+  const tags = osmTagObject(record.tags);
+  const map = osmTagMap(tags);
   const domainProperties = {};
   const fixed = categorySemantics(record.category);
-  const fields = new Map(
-    allPropertyFields(record.category)
-      .filter((field) => !(field.key in fixed))
-      .map((field) => [field.key, field]),
-  );
+  const fields = new Map(propertyFields(record.category).map((field) => [field.key, field]));
   for (const [key, value] of Object.entries(record.properties || {})) {
     const field = fields.get(key);
-    if (!field || !isOsmPropertyKey(key)) {
+    // Domain fields and editor-only keys never become OSM tags.
+    if (!field || field.kind !== 'tag') {
       if (!(key in fixed)) domainProperties[key] = value;
       continue;
     }
     const sameAsDefault =
       value === field.defaultValue || String(value) === String(field.defaultValue);
     const omitted = value === '' || value == null || sameAsDefault;
-    if (!omitted) tags[key] = tagValue(value);
+    if (!omitted) map.set(key, tagValue(value));
     else {
-      if (key in tags && String(tags[key]) !== String(value)) delete tags[key];
+      if (map.has(key) && String(map.get(key)) !== String(value)) map.delete(key);
       // An explicit clear is authoring state, not a tag, and must survive a
       // reload instead of being replaced by the field default.
       if (!sameAsDefault) domainProperties[key] = value;
     }
   }
-  for (const [key, value] of Object.entries(fixed)) tags[key] = tagValue(value);
+  for (const [key, value] of Object.entries(fixed)) map.set(key, tagValue(value));
   const level = Number.isFinite(record.level) ? record.level : 0;
-  if (level === 0) delete tags.layer;
-  else tags.layer = String(level);
+  if (level === 0) map.delete('layer');
+  else map.set('layer', String(level));
   if (record.structure === 'bridge' || record.structure === 'elevated') {
-    tags.bridge = 'yes';
-    delete tags.tunnel;
+    map.set('bridge', 'yes');
+    map.delete('tunnel');
   } else if (record.structure === 'tunnel') {
-    tags.tunnel = 'yes';
-    delete tags.bridge;
+    map.set('tunnel', 'yes');
+    map.delete('bridge');
   } else {
-    delete tags.bridge;
-    delete tags.tunnel;
+    map.delete('bridge');
+    map.delete('tunnel');
   }
   return { tags, domainProperties };
 }
-export function categorySemantics(id) {
-  const fixed = { ...builtInSemantics.get(id) };
-  // Generic buildings intentionally retain unmapped source building types.
-  if (id === 'building') delete fixed.building;
-  if (isRail(id)) fixed.highspeed = id === 'rail_highspeed' ? 'yes' : 'no';
-  if (id === 'education') fixed.education = 'school';
-  return fixed;
-}
-export function propertyFields(id) {
-  const fixed = categorySemantics(id);
-  return allPropertyFields(id).filter((field) => !(field.key in fixed));
-}
+
 const propertyDefaults = new Map();
 const labelTemplates = new Map(LABEL_TYPES.map((item) => [`label_${item.id}`, item]));
 const defaultLabelTemplate = LABEL_TYPES.find((item) => item.id === LABEL_DEFAULT_PLACE);
+const isBuildingPolygon = (f) =>
+  f.geometry === 'polygon' &&
+  (f.category === 'building' ||
+    f.category?.startsWith('building_') ||
+    ['house', 'apartments', 'warehouse'].includes(f.category));
+
 export function ensureProperties(f) {
   f.properties ??= {};
   // Multipolygon member geometry is untyped; do not synthesize editable
   // business defaults on the internal member layer.
   if (f.category === 'relation_part') {
-    f.properties = {};
+    replaceDomainValues(f.properties, {});
     return f;
   }
   // Each railway path represents one alignment. Legacy road controls and
   // aggregate track counts must not survive as hidden railway properties.
   if (isRail(f.category))
-    for (const key of ['oneway', 'driving_side', 'tracks']) delete f.properties[key];
-  if (f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category)))
-    delete f.properties.building;
+    for (const key of ['oneway', 'driving_side', 'tracks']) remove(f, viewField(key));
+  if (isBuildingPolygon(f)) remove(f, viewField('building'));
   let defaults = propertyDefaults.get(f.category);
   if (!defaults) {
     const fixed = categorySemantics(f.category);
@@ -405,32 +116,48 @@ export function ensureProperties(f) {
       fixed: Object.entries(fixed),
       fields: allPropertyFields(f.category).filter((field) => !(field.key in fixed)),
     };
-    if (builtInSemantics.has(f.category)) propertyDefaults.set(f.category, defaults);
+    if (hasBuiltInSemantics(f.category)) propertyDefaults.set(f.category, defaults);
   }
   for (const [key, value] of defaults.fixed) {
-    if (!(key === 'building' && f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category))))
-      f.properties[key] = value;
-    if (f.tags && key in f.tags) f.tags[key] = value;
+    const keepView = !(key === 'building' && isBuildingPolygon(f));
+    if (keepView && !has(f, tagField(key))) write(f, viewField(key), value);
+    else if (keepView || has(f, tagField(key))) write(f, tagField(key), value);
   }
   // Building type is represented by the selected OSM layer. Keep it in tags
   // for import/export, never as an editable property field.
-  if (f.geometry === 'polygon' && (f.category === 'building' || f.category?.startsWith('building_') || ['house', 'apartments', 'warehouse'].includes(f.category)))
-    delete f.properties.building;
-  if (isAdministrativePlace(f) && f.properties.admin_level === undefined)
-    f.properties.admin_level = String(adminLevel(f));
+  if (isBuildingPolygon(f)) remove(f, viewField('building'));
+  if (isAdministrativePlace(f) && !has(f, viewField('admin_level')))
+    write(f, viewField('admin_level'), String(adminLevel(f)));
   for (const field of defaults.fields)
-    if (f.properties[field.key] === undefined) f.properties[field.key] = f.tags?.[field.key] ?? field.defaultValue;
+    if (!has(f, viewField(field.key))) write(f, viewField(field.key), read(f, field));
+  // Tag fields are the OSM authority. Mirror the effective authored value into
+  // tags so a freshly created feature (whose remembered defaults live only in
+  // the view) reads back correctly through `read()`. Default-equal imported
+  // tags are kept as-is, so opening a file never rewrites them.
+  for (const field of defaults.fields) {
+    if (field.kind !== 'tag' || !f.tags) continue;
+    const value = readView(f, field);
+    if (value === '' || value == null || String(value) === String(field.defaultValue)) {
+      if (has(f, field) && String(read(f, field)) !== String(value ?? '')) write(f, field, value);
+    } else write(f, field, value);
+  }
+  // Legacy roundabouts stored the free `junction` tag only in the properties
+  // view. Promote it once so tag readers (fill snapshot, render) keep working
+  // after the move to strict tag access.
+  if (f.tags && readView(f, freeTag('junction')) === 'roundabout' && !has(f, tagField('junction')))
+    write(f, tagField('junction'), 'roundabout');
   if (f.category.startsWith('label_')) {
     const template = labelTemplates.get(f.category) || defaultLabelTemplate;
-    f.properties.place = template.place || template.id;
+    write(f, viewField('place'), template.place || template.id);
     if (!f.label) {
       f.label = { template: template.id };
     }
   }
   return f;
 }
+
 export function setProperty(f, key, value, project = null) {
-  const field = propertyFields(f.category).find((field) => field.key === key);
+  const field = propertyFields(f.category).find((item) => item.key === key);
   if (!field) throw Error('未知属性');
   if (field.type === 'select' && !field.options.some(([v]) => v === value)) throw Error('属性选项无效');
   if (['number', 'integer'].includes(field.type)) {
@@ -438,9 +165,10 @@ export function setProperty(f, key, value, project = null) {
     if (value !== null && (!Number.isFinite(value) || value < 0)) throw Error('请输入非负有效数值');
     if (value !== null && field.type === 'integer') value = Math.round(value);
   }
-  f.properties = { ...f.properties, [key]: value };
-  if (project) syncSmartRoadProperty(project, f, key);
+  write(f, field, value);
+  if (project) syncSmartRoadProperty(project, f, key, field);
 }
+
 export function reverseDirection(f) {
   if (f.extensions?.administrativeManualEnds) {
     const { start, end } = f.extensions.administrativeManualEnds;
@@ -474,7 +202,7 @@ export function rememberDefaults(p, f, changedProperty = null) {
       properties[field.key] =
         field.key === 'oneway' && changedProperty !== 'oneway'
           ? (p.defaults[f.category]?.properties?.oneway ?? field.defaultValue)
-          : f.properties[field.key];
+          : readView(f, field);
     }
   p.defaults[f.category] = {
     ...p.defaults[f.category],

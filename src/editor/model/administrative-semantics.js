@@ -2,6 +2,8 @@ import { BASE_CATEGORIES, LABEL_TYPES, isTextFeature } from './catalog.js';
 import { projectCategory } from './project-catalog.js';
 import { ADMIN_RELATION, relationTypeOf } from './relation-catalog.js';
 import { memberId } from './relation-model.js';
+import { read, readView, osmTagMap, osmTagObject, replaceOsmTags } from '../entities/tag-keys.js';
+import { freeTag } from './field-schema.js';
 
 export { ADMIN_RELATION };
 export const ADMIN_LEVELS = Object.freeze(
@@ -24,10 +26,11 @@ export const isAdministrativeBoundary = (f, p) =>
 export function adminLevel(f, p) {
   const c = record(f, p);
   if (f?.geometry === 'line' && c?.osm?.boundary === 'administrative' && c.osm.admin_level) return +c.osm.admin_level;
-  const authored = f?.properties?.admin_level ?? f?.tags?.admin_level;
+  const authored =
+    readView(f, { kind: 'properties', key: 'admin_level' }) ?? read(f, freeTag('admin_level'));
   if (authored !== '' && Number.isInteger(Number(authored)) && +authored >= 1 && +authored <= 10) return +authored;
   if (c?.osm?.admin_level) return +c.osm.admin_level;
-  return DEFAULT_LEVELS[f?.properties?.place || f?.category?.replace(/^label_/, '')] || 10;
+  return DEFAULT_LEVELS[readView(f, { kind: 'properties', key: 'place' }) || f?.category?.replace(/^label_/, '')] || 10;
 }
 export function boundaryCategory(level) {
   return BASE_CATEGORIES.find((c) => c.osm?.boundary === 'administrative' && +c.osm.admin_level === +level)?.id;
@@ -77,7 +80,7 @@ export const isAdministrativeRelation = (relation) => {
   // files may have lost or never had the boundary=administrative tag.
   if (relation.extensions?.administrative?.placeId) return true;
   if (isLegacyAdministrativeRelation(relation)) return true;
-  return relationTypeOf(relation) === 'boundary' && relation.tags?.boundary === 'administrative';
+  return relationTypeOf(relation) === 'boundary' && read(relation, freeTag('boundary')) === 'administrative';
 };
 
 /** 关系成员中的边界线 id；旧记录只有单个 `b`。 */
@@ -124,7 +127,7 @@ const placeFeature = (p, id) =>
 
 function adminRelationTags(place, p) {
   const level = place ? adminLevel(place, p) : 8;
-  const name = place?.name || place?.tags?.name || '';
+  const name = place?.name || read(place, freeTag('name')) || '';
   return {
     type: 'boundary',
     boundary: 'administrative',
@@ -134,7 +137,7 @@ function adminRelationTags(place, p) {
 }
 
 const sameTags = (a, b) =>
-  Object.keys(b).every((key) => (a?.[key] ?? '') === b[key]);
+  Object.keys(b).every((key) => (osmTagMap(a).get(key) ?? '') === b[key]);
 
 /** 地名改名或改级别后，把标签同步到它唯一的行政关系上。 */
 export function syncAdministrativeRelationTags(p, place) {
@@ -146,7 +149,10 @@ export function syncAdministrativeRelationTags(p, place) {
     if (sameTags(relation.tags, desired)) continue;
     const index = p.relations.indexOf(relation);
     if (index < 0) continue;
-    p.relations[index] = { ...relation, tags: { ...(relation.tags || {}), ...desired } };
+    p.relations[index] = {
+      ...relation,
+      tags: replaceOsmTags({}, { ...osmTagObject(relation.tags), ...desired }),
+    };
     changed = true;
   }
   return changed;

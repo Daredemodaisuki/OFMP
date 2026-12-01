@@ -6,6 +6,8 @@ import { insertSmartRoadMemberNode, reflowSmartRoadMembers, syncSmartRoadTopolog
 import { persistentSmartPart, smartMemberParts, smartMemberViews, joinSmartMemberBindings } from './smart-member.js';
 import { deriveSmartProject } from './derived-project.js';
 import { detachRoadPart } from './detach-part.js';
+import { replaceDomainValues } from '../../editor/entities/tag-keys.js';
+import { ensureProperties } from '../../editor/model/properties.js';
 import { crossSection } from '../geometry/cross-section.js';
 import { offsetPath } from '../geometry/offset-path.js';
 import { syncRoadPartWidth, syncRoadPartTraffic, syncDetachedRoadParts } from './profile.js';
@@ -194,7 +196,7 @@ export function mergeSmartRoadsAtNodes(project, first, second, nodeA, nodeB) {
     const ordinary = smartA ? second : first;
     ordinary.extensions ??= {};
     ordinary.extensions.smartRoad = structuredClone(template.extensions.smartRoad);
-    ordinary.properties = {
+    replaceDomainValues((ordinary.properties ??= {}), {
       ...ordinary.properties,
       oneway:
         template.extensions.smartRoad.mode === 'oneway'
@@ -202,7 +204,8 @@ export function mergeSmartRoadsAtNodes(project, first, second, nodeA, nodeB) {
             ? '-1'
             : 'yes'
           : 'no',
-    };
+    });
+    ensureProperties(ordinary);
     smartA = smartB = true;
   }
   const indexA = first.nodes.indexOf(nodeA),
@@ -242,7 +245,8 @@ export function mergeSmartRoadsAtNodes(project, first, second, nodeA, nodeB) {
   const oldProfile={...second.extensions.smartRoad,nodeLinks:undefined},newProfile={...first.extensions.smartRoad,nodeLinks:undefined};
   second.extensions.smartRoad = { ...structuredClone(first.extensions.smartRoad), nodeLinks: secondLinks || {} };
   second.style = structuredClone(first.style || {});
-  second.properties = structuredClone(first.properties || {});
+  replaceDomainValues((second.properties ??= {}), first.properties || {});
+  ensureProperties(second);
   syncDetachedRoadParts(project,second,project.features.flatMap(smartMemberViews));
   if(JSON.stringify(oldProfile)!==JSON.stringify(newProfile))reflowSmartRoadMembers(project, second);
 

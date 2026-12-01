@@ -10,10 +10,27 @@ import { applyCategoryStyleEdit, applyLayerStyleEdit, categoryStyleLayers } from
 import { isRail, isRoad } from '../model/catalog.js';
 import { setWholeStructure } from '../geometry/structures.js';
 import { layerStyleDialog } from './editor-ui.js';
-import { propertyFields, setProperty, rememberDefaults, categorySemantics } from '../model/properties.js';
+import {
+  propertyFields,
+  setProperty,
+  rememberDefaults,
+  categorySemantics,
+  resolveField,
+  freeTag,
+} from '../model/properties.js';
 import { adminLevel, isAdministrativePlace } from '../model/administrative-semantics.js';
 import { applyRoadProfile, roadProfile } from '../../smart-roads/model/profile.js';
 import { isCustomObjectCategory } from '../model/project-catalog.js';
+import { read, write, remove } from '../entities/tag-keys.js';
+
+// Keys shown in the raw tag list that live in the editor domain rather than in
+// OSM tags. Everything else unknown is a free OSM tag.
+const DOMAIN_LIST_KEYS = new Set(['place', 'admin_level']);
+function fieldFor(object, key) {
+  return resolveField(object.category, key) || (DOMAIN_LIST_KEYS.has(key)
+    ? { kind: 'properties', key }
+    : freeTag(key));
+}
 const $ = (id) => document.getElementById(id);
 const intelligentRoadTypes = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary']);
 
@@ -301,7 +318,7 @@ function readFeatureValue(object, key) {
   if (key === 'layer') return Number.isFinite(object.level) && object.level !== 0 ? String(object.level) : '';
   if (key === 'bridge') return ['bridge', 'elevated'].includes(object.structure) ? 'yes' : '';
   if (key === 'tunnel') return object.structure === 'tunnel' ? 'yes' : '';
-  return object.properties?.[key] ?? '';
+  return read(object, fieldFor(object, key)) ?? '';
 }
 
 function writeStructure(object, value) {
@@ -323,7 +340,7 @@ function removeFeatureTag(object, key) {
     if (object.structure === 'tunnel') writeStructure(object, 'ground');
     return;
   }
-  if (object.properties) delete object.properties[key];
+  remove(object, fieldFor(object, key));
 }
 
 function writeProperty(project, object, key, value) {
@@ -349,13 +366,12 @@ function writeProperty(project, object, key, value) {
     return;
   }
   if (value === '') {
-    if (object.properties) delete object.properties[key];
+    remove(object, fieldFor(object, key));
     return;
   }
   if (key === 'driving_side') changeRoadDrivingSide(project, object, value);
-  else if (propertyFields(object.category).some((field) => field.key === key))
-    setProperty(object, key, value, project);
-  else object.properties = { ...object.properties, [key]: value };
+  else if (resolveField(object.category, key)) setProperty(object, key, value, project);
+  else write(object, freeTag(key), value);
   if (key === 'oneway') {
     markDetachedPartOverride(object, 'direction');
     if (object.extensions?.smartRoad?.enabled) {
@@ -378,7 +394,10 @@ function lockedCategoryTags(objects, project) {
   // Derived tags: a composite road owns `oneway`, the administrative tool owns
   // `admin_level`. Both stay visible but cannot be edited from the tag list.
   if (objects.every((object) => object.extensions?.smartRoad?.enabled))
-    locked.set('oneway', objects[0].properties?.oneway ?? 'no');
+    locked.set(
+      'oneway',
+      read(objects[0], resolveField(objects[0].category, 'oneway') || freeTag('oneway')) ?? 'no',
+    );
   if (isAdministrativePlace(objects[0], project))
     locked.set('admin_level', adminLevel(objects[0], project));
   return locked;

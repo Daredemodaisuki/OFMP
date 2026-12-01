@@ -3,7 +3,15 @@ import { closedRingNodes, stitchChains } from '../geometry/stitch.js';
 import { relationAreaCategory, relationTypeOf } from '../model/relation-catalog.js';
 import { memberId, relationMembers } from '../model/relation-model.js';
 import { addFeatures } from '../runtime/feature-adapter.js';
+import {
+  read,
+  osmTagObject,
+  osmTagEntries,
+  replaceOsmTags,
+  replaceDomainValues,
+} from '../entities/tag-keys.js';
 import { createRelation } from './commands.js';
+import { freeTag } from '../model/field-schema.js';
 import { orderMembersByConnectivity } from './tools.js';
 
 const uid = () => crypto.randomUUID();
@@ -137,22 +145,23 @@ function wayRoleMap(project, wayIds, roles) {
  * ways. Conflicting values keep the relation's own tags.
  */
 export function moveAreaTagsToRelation(project, relation, outerWayIds, allWayIds = outerWayIds) {
-  const tags = { ...(relation.tags || {}) };
+  const tags = { ...osmTagObject(relation.tags) };
   for (const id of outerWayIds || []) {
     const way = wayById(project, id);
     if (!way) continue;
-    for (const [key, value] of Object.entries(way.tags || {}))
+    for (const [key, value] of osmTagEntries(way.tags))
       if (!LINEAR_TAG_KEYS.has(key) && tags[key] === undefined) tags[key] = value;
   }
   tags.type = 'multipolygon';
-  relation.tags = tags;
+  relation.tags ??= {};
+  replaceOsmTags(relation.tags, tags);
   for (const id of allWayIds || []) {
     const way = wayById(project, id);
     if (!way) continue;
     const kept = Object.fromEntries(
-      Object.entries(way.tags || {}).filter(([key]) => LINEAR_TAG_KEYS.has(key)),
+      osmTagEntries(way.tags).filter(([key]) => LINEAR_TAG_KEYS.has(key)),
     );
-    if (Object.keys(kept).length) way.tags = kept;
+    if (Object.keys(kept).length) replaceOsmTags((way.tags ??= {}), kept);
     else delete way.tags;
   }
   return tags;
@@ -175,7 +184,7 @@ export function normalizeMultipolygonDomain(project, relation) {
   if (!relation.category || relation.category === 'multipolygon' || relation.category.startsWith('relation_'))
     relation.category = inferred;
   relation.properties ??= clone(source?.properties || {});
-  relation.name ||= relation.tags?.name || source?.name || '';
+  relation.name ||= read(relation, freeTag('name')) || source?.name || '';
   for (const key of ['style', 'styleRanges', 'label', 'display'])
     if (relation[key] === undefined && source?.[key] !== undefined) relation[key] = clone(source[key]);
   return relation;
@@ -202,7 +211,7 @@ function adoptMemberData(scope, relation, way, role) {
   if (role !== 'outer') {
     way.category = 'relation_part';
     way.name = '';
-    way.properties = {};
+    replaceDomainValues((way.properties ??= {}), {});
     way.style = {};
     way.styleRanges = [];
     way.label = {};
@@ -226,7 +235,7 @@ function adoptMemberData(scope, relation, way, role) {
 
   way.category = 'relation_part';
   if (moved.name) way.name = '';
-  if (moved.properties) way.properties = {};
+  if (moved.properties) replaceDomainValues((way.properties ??= {}), {});
   if (moved.style) way.style = {};
   if (moved.styleRanges) way.styleRanges = [];
   if (moved.label) way.label = {};

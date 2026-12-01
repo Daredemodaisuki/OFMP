@@ -1,4 +1,5 @@
 import { androidButton } from './android-chrome.js';
+import { write } from '../entities/tag-keys.js';
 import {
   ADMIN_LEVELS,
   adminLevel,
@@ -46,7 +47,7 @@ export function administrativeProperties(
         () =>
           objects.forEach((f) => {
             f.properties ??= {};
-            f.properties.admin_level = level.value;
+            write(f, { kind: 'properties', key: 'admin_level' }, level.value);
             syncAdministrativeRelationTags(project, f);
           }),
         "设置行政级别",

@@ -6,6 +6,10 @@ import { reverseDirection } from '../model/properties.js';
 import { smartMemberParts, joinSmartMemberBindings } from '../../smart-roads/model/smart-member.js';
 import { reverseSmartMember } from '../../smart-roads/model/member-reflow.js';
 import { remapAdministrativeBoundaryMember } from '../model/administrative-semantics.js';
+import { read, write } from '../entities/tag-keys.js';
+
+const ONEWAY = { kind: 'tag', key: 'oneway', defaultValue: 'no' };
+const FLOW = { kind: 'properties', key: 'flow', defaultValue: 'forward' };
 
 export function reverseForJoin(feature) {
   reverseDirection(feature);
@@ -13,10 +17,12 @@ export function reverseForJoin(feature) {
   // `reverseDirection` describes the user's reverse command. Joining needs
   // the opposite semantic adjustment: node storage changes while real-world
   // traffic keeps flowing the same way.
-  if (feature.properties?.oneway === 'yes') feature.properties.oneway = '-1';
-  else if (feature.properties?.oneway === '-1') feature.properties.oneway = 'yes';
-  if (feature.properties?.flow === 'forward') feature.properties.flow = 'backward';
-  else if (feature.properties?.flow === 'backward') feature.properties.flow = 'forward';
+  const oneway = read(feature, ONEWAY);
+  if (oneway === 'yes') write(feature, ONEWAY, '-1');
+  else if (oneway === '-1') write(feature, ONEWAY, 'yes');
+  const flow = read(feature, FLOW);
+  if (flow === 'forward') write(feature, FLOW, 'backward');
+  else if (flow === 'backward') write(feature, FLOW, 'forward');
 }
 
 // Follow the first path into the joint and the second path out of it.

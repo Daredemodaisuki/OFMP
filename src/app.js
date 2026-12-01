@@ -1,4 +1,9 @@
 import './webview-compat.js';
+import { read, write } from './editor/entities/tag-keys.js';
+import { freeTag } from './editor/model/field-schema.js';
+
+const ONEWAY = { kind: 'tag', key: 'oneway', defaultValue: 'no' };
+const REF = { kind: 'tag', key: 'ref', defaultValue: '' };
 import { isCustomObjectCategory } from './editor/model/project-catalog.js';
 import { mobileSheet, mobilePropertyGroups } from './editor/ui/android-property-sheet.js';
 import { canvasColor } from './editor/model/style-theme.js';
@@ -1159,7 +1164,7 @@ function positionLabelEditor() {
   else toggle.style.pointerEvents = 'auto';
   toggle.dataset.nameGeneratorTarget = editing ? 'mapLabelEditor' : 'featureName';
   if (!editing) return;
-  const labelStyle = feature.label || labelType(feature.properties?.place);
+  const labelStyle = feature.label || labelType(read(feature, { kind: 'properties', key: 'place' }));
   input.style.fontSize = (labelStyle.sizePx || 14) + 'px';
   input.style.fontWeight = labelStyle.weight || 500;
   // The final SVG label supplies the visible glyphs while editing. Keep only
@@ -2783,7 +2788,7 @@ function parentObjectEntries(features) {
           const relation = relations.find((item) => item.id === relationId);
           if (relation)
             add('relation', relation.id,
-              relation.name || relation.tags?.name || relationTypeLabel(relationTypeOf(relation)),
+              relation.name || read(relation, freeTag('name')) || relationTypeLabel(relationTypeOf(relation)),
               relationTypeLabel(relationTypeOf(relation)), relationTypeColor(relationTypeOf(relation)));
         }
       }
@@ -2793,7 +2798,7 @@ function parentObjectEntries(features) {
     for (const relation of administrativeRelationsForPlace(project, feature.id)) {
       const type = relationTypeOf(relation);
       add('relation', relation.id,
-        relation.name || relation.tags?.name || relationTypeLabel(type),
+        relation.name || read(relation, freeTag('name')) || relationTypeLabel(type),
         relationTypeLabel(type), relationTypeColor(type));
     }
   }
@@ -2822,7 +2827,7 @@ function addToRelationButton(members) {
       );
     showMenu(
       relations.map((relation) => ({
-        label: relation.name || relation.tags?.name || relationTypeLabel(relationTypeOf(relation)),
+        label: relation.name || read(relation, freeTag('name')) || relationTypeLabel(relationTypeOf(relation)),
         action: () => edit(() => addMembers(project, relation.id, members), '添加关系成员'),
       })),
       bounds.right,
@@ -3349,7 +3354,7 @@ function panels() {
         childrenOf: tileCache.sourceChildrenOf,
         lookup: featureById,
       });
-      if (isRoad(v)) f.properties.highway = osmHighway(v);
+      if (isRoad(v)) write(f, { kind: 'tag', key: 'highway' }, osmHighway(v));
       if (smartMemberPart(f)) markDetachedPartOverride(f, 'category');
       else syncLocalRoadParts(f);
       active = v;
@@ -4168,7 +4173,7 @@ async function nodeClipboardAction(action, inPlace = false) {
     }
     const copyRelationIds = selectedRelations.filter((id) => {
       const relation = (project.relations || []).find((item) => item.id === id);
-      return relation?.type === 'multipolygon' || relation?.tags?.type === 'multipolygon';
+      return relation?.type === 'multipolygon' || read(relation, freeTag('type')) === 'multipolygon';
     });
     if (!nodes && !selected.length && selectedRelations.length && !copyRelationIds.length) {
       notify('目前只支持复合面关系复制');
@@ -4499,7 +4504,7 @@ function hitFeature(q, preferSelected, smartCenterMode = 'all', selectedFirst = 
   }
   const scene = $('scene'), z = osmZoom(effectiveScale);
   const textOnlyPoints = nearbyLabels.filter((f) => f.geometry === 'point' && !isLabelFeature(f) &&
-    (f.name || f.properties?.ref) && editable(f) && labelVisibleAtZoom(project, f, z, effectiveScale) && !geometryPaintedAtZoom(project, f, z));
+    (f.name || read(f, REF)) && editable(f) && labelVisibleAtZoom(project, f, z, effectiveScale) && !geometryPaintedAtZoom(project, f, z));
   if (textOnlyPoints.length) {
     let best = null;
     for (const feature of textOnlyPoints) for (const node of renderedLabels(scene, feature.id)) {
@@ -8200,7 +8205,7 @@ function relationContextItems(q) {
   const items = candidates.map(({ relation }) => {
     const type = relationTypeOf(relation);
     return {
-      label: relation.name || relation.tags?.name || relation.tags?.ref ||
+      label: relation.name || read(relation, freeTag('name')) || read(relation, freeTag('ref')) ||
         RELATION_MENU_LABELS[type] || type || '关系',
       action: () => selectRelationIds([relation.id]),
     };
@@ -9106,7 +9111,7 @@ engineeringUI = installEngineeringTool({
           Math.min(points.length, segment + 6)).map(({ x, y }) => ({ x, y })) };
       const projected = projectOnGuide(guide, drawingCategory ? finiteHit : endpoint || q);
       if (!projected) continue;
-      const oneway = feature.properties?.oneway;
+      const oneway = read(feature, ONEWAY);
       best = { guide, ...projected, distance: finiteHit.d,
         road: isRoad(feature.category),
         direction: oneway === 'yes' || oneway === true ? 1 : oneway === '-1' ? -1 : null };
@@ -9126,7 +9131,7 @@ engineeringUI = installEngineeringTool({
       (scope === 'rail' ? isRail(item.category) : isRoad(item.category)));
     if (!feature) return [];
     const points = feature.nodes.map((id) => scene.nodes[id]).filter(Boolean);
-    const oneway = feature.properties?.oneway;
+    const oneway = read(feature, ONEWAY);
     const direction = oneway === 'yes' || oneway === true ? 1 :
       oneway === '-1' ? -1 : null;
     const result = [];
@@ -9162,7 +9167,7 @@ engineeringUI = installEngineeringTool({
         b: { x: points[segment + 1].x, y: points[segment + 1].y },
         sourcePoints: points.slice(Math.max(0, segment - 4),
           Math.min(points.length, segment + 6)).map(({ x, y }) => ({ x, y })) };
-      const oneway = feature.properties?.oneway;
+      const oneway = read(feature, ONEWAY);
       return { guide, point: { x: hit.x, y: hit.y },
         direction: oneway === 'yes' || oneway === true ? 1 :
           oneway === '-1' ? -1 : null };

@@ -6,6 +6,8 @@ import { ensureProperties, propertyFields } from '../model/properties.js';
 import { isRail, isRoad, osmHighway, defaultLevel } from '../model/catalog.js';
 import { lockNewRailway } from '../model/railway-lock.js';
 import { remapNodes } from './bridges.js';
+import { osmTagMap, replaceDomainValues, read, write } from '../entities/tag-keys.js';
+import { freeTag } from '../model/field-schema.js';
 import {
   persistentSmartPart,
   smartMemberPart,
@@ -33,9 +35,10 @@ function assignCategoryIdentity(feature, target, destination) {
   const previous = category(feature.category);
   feature.category = target;
   feature.tags ??= {};
+  const map = osmTagMap(feature.tags);
   for (const [key, value] of Object.entries(previous?.osm || {}))
-    if (!Object.hasOwn(destination.osm || {}, key) && feature.tags[key] === value) delete feature.tags[key];
-  Object.assign(feature.tags, destination.osm || {});
+    if (!Object.hasOwn(destination.osm || {}, key) && map.get(key) === value) map.delete(key);
+  for (const [key, value] of Object.entries(destination.osm || {})) map.set(key, value);
 }
 
 // A locked attribute is dormant, not deleted. Rendering filters it through
@@ -235,7 +238,7 @@ export function transformObjects(p, ids, { center, scaleX = 1, scaleY = 1, rotat
   return work;
 }
 const isMultipolygon = (relation) =>
-  relation?.type === 'multipolygon' || relation?.tags?.type === 'multipolygon';
+  relation?.type === 'multipolygon' || read(relation, freeTag('type')) === 'multipolygon';
 
 export function copyObjects(p, ids, { relationIds = [] } = {}) {
   const requested = new Set(ids || []);
@@ -521,7 +524,11 @@ export function transferObjects(
         .map(({ key, defaultValue }) => [key, defaultValue]));
       const side = nextDrivingSide(p);
       if (side) defaults.driving_side = side;
-      f.properties = { ...priorProperties, ...defaults, ...structuredClone(rememberedTarget.properties || {}) };
+      replaceDomainValues((f.properties ??= {}), {
+        ...priorProperties,
+        ...defaults,
+        ...structuredClone(rememberedTarget.properties || {}),
+      });
       f.structure = rememberedTarget.structure ?? 'ground';
       for (const key of ['display', 'label', 'styleRanges']) {
         delete f[key];
@@ -530,7 +537,10 @@ export function transferObjects(
       }
       if (!rememberedTarget.explicitCaps) f.style.startCap = f.style.endCap = 'round';
     } else if (preserveAttributes) {
-      f.properties = { ...structuredClone(rememberedTarget.properties || {}), ...priorProperties };
+      replaceDomainValues((f.properties ??= {}), {
+        ...structuredClone(rememberedTarget.properties || {}),
+        ...priorProperties,
+      });
       f.structure = priorStructure;
     }
     if (c.geometry !== 'line') {
@@ -559,13 +569,13 @@ export function transferObjects(
       delete f.extensions.ordinaryRoad;
       f.extensions.smartRoad = profile;
       f.style.widthM = profile.forwardWidth + profile.backwardWidth;
-      f.properties.oneway = 'no';
+      write(f, { kind: 'tag', key: 'oneway', defaultValue: 'no' }, 'no');
       promoted.push(f);
     } else if (!convertSmartRoad && !preserveAttributes && targetMode === true && rememberedTarget.smartRoad) {
       f.extensions ??= {};
       f.extensions.smartRoad = structuredClone(p.defaults[target].smartRoad);
     }
-    if (isRoad(target)) f.properties.highway = osmHighway(target);
+    if (isRoad(target)) write(f, { kind: 'tag', key: 'highway' }, osmHighway(target));
     ensureProperties(f);
     if (modeChanged) initializeObjectPaint(p, [f]);
     for (const member of mainMembers.get(f.id) || []) {
@@ -575,7 +585,7 @@ export function transferObjects(
         for (const key of ['color', 'edgeColor', 'innerColor', 'sleeperColor', 'secondaryColor'])
           delete member.style[key];
       } else if (!convertedIds.has(member.id)) member.style.color = f.style.color;
-      if (isRoad(target)) member.properties = { ...member.properties, highway: osmHighway(target) };
+      if (isRoad(target)) write(member, { kind: 'tag', key: 'highway' }, osmHighway(target));
       ensureProperties(member);
     }
   }
