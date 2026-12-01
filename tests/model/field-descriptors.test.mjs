@@ -7,7 +7,7 @@ const { createProject, addFeature } = await import('../../src/editor/model/model
 const { resolveField, freeTag, propertyFields } = await import(
   '../../src/editor/model/properties.js'
 );
-const { read, write, remove } = await import('../../src/editor/entities/tag-keys.js');
+const { osmTagObject, read, write, remove } = await import('../../src/editor/entities/tag-keys.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -28,12 +28,12 @@ test('write routes tag fields to tags', () => {
   const oneway = resolveField('street', 'oneway');
 
   write(road, oneway, 'yes');
-  assert.equal(road.tags.oneway, 'yes');
+  assert.equal(osmTagObject(road.tags).oneway, 'yes');
   assert.equal(read(road, oneway), 'yes');
 
   // Default means "tag omitted", not a stored default value.
   write(road, oneway, 'no');
-  assert.equal('oneway' in road.tags, false);
+  assert.equal('oneway' in osmTagObject(road.tags), false);
   assert.equal(read(road, oneway), 'no');
 });
 
@@ -54,7 +54,7 @@ test('write routes domain fields to properties only', () => {
 
   write(river, flow, 'backward');
   assert.equal(river.properties.flow, 'backward');
-  assert.equal('flow' in river.tags, false);
+  assert.equal('flow' in osmTagObject(river.tags), false);
   assert.equal(read(river, flow), 'backward');
 
   remove(river, flow);
@@ -68,7 +68,7 @@ test('legacy roundabout junction in the properties view is promoted into tags', 
     properties: { junction: 'roundabout' },
   });
   // 旧档/旧环岛把自由标签留在 properties 视图里；绑定时提升一次，保证 tag 读取可用。
-  assert.equal(road.tags.junction, 'roundabout');
+  assert.equal(osmTagObject(road.tags).junction, 'roundabout');
 });
 
 test('every property field declares a valid storage kind', async () => {
@@ -90,9 +90,9 @@ test('free tags are explicit and always stored in tags', () => {
   const wikipedia = freeTag('wikipedia');
 
   write(road, wikipedia, 'zh:X');
-  assert.equal(road.tags.wikipedia, 'zh:X');
+  assert.equal(osmTagObject(road.tags).wikipedia, 'zh:X');
   assert.equal(read(road, wikipedia), 'zh:X');
 
   write(road, wikipedia, '');
-  assert.equal('wikipedia' in road.tags, false);
+  assert.equal('wikipedia' in osmTagObject(road.tags), false);
 });

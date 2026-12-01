@@ -6,7 +6,7 @@ import { ensureProperties, propertyFields } from '../model/properties.js';
 import { isRail, isRoad, osmHighway, defaultLevel } from '../model/catalog.js';
 import { lockNewRailway } from '../model/railway-lock.js';
 import { remapNodes } from './bridges.js';
-import { osmTagMap, replaceDomainValues, read, write } from '../entities/tag-keys.js';
+import { osmTagMap, osmTagObject, replaceDomainValues, read, write } from '../entities/tag-keys.js';
 import { freeTag } from '../model/field-schema.js';
 import {
   persistentSmartPart,
@@ -240,6 +240,19 @@ export function transformObjects(p, ids, { center, scaleX = 1, scaleY = 1, rotat
 const isMultipolygon = (relation) =>
   relation?.type === 'multipolygon' || read(relation, freeTag('type')) === 'multipolygon';
 
+// Clipboard records are detached and file-shaped; strip runtime tag keys so a
+// paste never doubles the namespace.
+const clipboardFeature = (feature) => {
+  const copy = structuredClone(feature);
+  if (copy.tags) copy.tags = osmTagObject(copy.tags);
+  return copy;
+};
+const clipboardRelation = (relation) => {
+  const copy = structuredClone(relation);
+  if (copy.tags) copy.tags = osmTagObject(copy.tags);
+  return copy;
+};
+
 export function copyObjects(p, ids, { relationIds = [] } = {}) {
   const requested = new Set(ids || []);
   const explicitRelations = new Set(relationIds);
@@ -263,7 +276,7 @@ export function copyObjects(p, ids, { relationIds = [] } = {}) {
     members = [...selected];
   const features = p.features
     .filter((f) => selected.has(f.id))
-    .map((f) => ({ ...structuredClone(f), style: { ...p.styles[f.category], ...f.style } }));
+    .map((f) => ({ ...clipboardFeature(f), style: { ...p.styles[f.category], ...f.style } }));
   if (!features.length) throw Error('请先选择对象');
   if (compositeRelations.length)
     for (const feature of features)
@@ -283,8 +296,8 @@ export function copyObjects(p, ids, { relationIds = [] } = {}) {
     features,
     nodes,
     relations: compositeRelations.length
-      ? compositeRelations.map((relation) => structuredClone(relation))
-      : relationsForCopy(p, members),
+      ? compositeRelations.map(clipboardRelation)
+      : relationsForCopy(p, members).map(clipboardRelation),
     lineOverlaps: structuredClone(
       (p.extensions.lineOverlaps || []).filter((r) => selected.has(r.above) && selected.has(r.below)),
     ),

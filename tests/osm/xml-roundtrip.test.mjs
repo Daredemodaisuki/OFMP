@@ -9,6 +9,7 @@ const { parseOsmXml } = await import('../../src/osm/format/xml-reader.js');
 const { removeFeature, createProject, addFeature } = await import('../../src/editor/model/model.js');
 const { copyObjects, pasteObjects } = await import('../../src/editor/geometry/object-edit.js');
 const { adminBoundaries } = await import('../../src/editor/model/administrative-boundaries.js');
+const { osmTagObject, runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
 
 const SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
 <osm version="0.6" generator="test">
@@ -64,7 +65,7 @@ test('OSM XML imports nodes, ways, relations and keeps the OSM id as oid', () =>
   const road = byOid(project, 10);
   assert.ok(road);
   assert.equal(road.name, '梧桐路');
-  assert.equal(road.tags.highway, 'residential');
+  assert.equal(osmTagObject(road.tags).highway, 'residential');
   assert.equal(road.geometry, 'line');
   assert.equal(road.nodes.length, 2);
 
@@ -74,8 +75,8 @@ test('OSM XML imports nodes, ways, relations and keeps the OSM id as oid', () =>
 
   const place = byOid(project, 5);
   assert.equal(place.geometry, 'point');
-  assert.equal(place.tags.place, 'town');
-  assert.equal(place.tags.craft, 'brewery');
+  assert.equal(osmTagObject(place.tags).place, 'town');
+  assert.equal(osmTagObject(place.tags).craft, 'brewery');
 
   const multipolygon = project.relations.find((relation) => relation.oid === 20);
   assert.equal(multipolygon.members.length, 1);
@@ -91,7 +92,7 @@ test('OSM XML imports nodes, ways, relations and keeps the OSM id as oid', () =>
 test('export reuses imported oids, keeps edits and writes the requested canvas bounds', () => {
   const { project } = importOsmXml(SAMPLE);
   const road = byOid(project, 10);
-  road.tags = { ...road.tags, name: '新梧桐路' };
+  road.tags = runtimeOsmTags({ ...osmTagObject(road.tags), name: '新梧桐路' });
   const node = project.nodes[road.nodes[0]];
   node.x += 12.5;
 
@@ -106,9 +107,9 @@ test('export reuses imported oids, keeps edits and writes the requested canvas b
 
   const again = importOsmXml(result.xml).project;
   const roadAgain = byOid(again, 10);
-  assert.equal(roadAgain.tags.name, '新梧桐路');
+  assert.equal(osmTagObject(roadAgain.tags).name, '新梧桐路');
   assert.equal(roadAgain.oid, 10);
-  assert.equal(byOid(again, 5).tags.craft, 'brewery');
+  assert.equal(osmTagObject(byOid(again, 5).tags).craft, 'brewery');
   assert.equal(again.relations.find((relation) => relation.oid === 20).members.length, 1);
   // 坐标经过“画布→经纬度→画布”往返后保持一致。
   const nodeAgain = again.nodes[roadAgain.nodes[0]];
@@ -208,7 +209,7 @@ test('drawn areas export with an explicit closing node', () => {
   assert.equal(refs[0], refs.at(-1));
 
   const again = importOsmXml(result.xml).project;
-  const area = again.features.find((feature) => feature.tags?.natural === 'water');
+  const area = again.features.find((feature) => osmTagObject(feature.tags).natural === 'water');
   assert.equal(area.geometry, 'polygon');
 });
 
@@ -262,7 +263,7 @@ test('a polygon with holes exports as a multipolygon relation and reimports its 
   assert.match(result.xml, /role="inner"/);
 
   const again = importOsmXml(result.xml).project;
-  const relation = again.relations.find((item) => item.tags?.type === 'multipolygon');
+  const relation = again.relations.find((item) => osmTagObject(item.tags).type === 'multipolygon');
   assert.ok(relation);
   assert.deepEqual(relation.members.map((member) => member.role).sort(), ['inner', 'outer']);
   const second = exportOsmXml(again, {

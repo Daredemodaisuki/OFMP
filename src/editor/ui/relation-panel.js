@@ -134,7 +134,7 @@ function issueMarkup(issues) {
 }
 
 function tagsMarkup(relation, legacy) {
-  const tags = relation.tags || {};
+  const tags = osmTagObject(relation.tags);
   const type = relationTypeOf(relation) || relation.type || 'multipolygon';
   // The relation type is the classification tag. It is owned by the relation
   // kind, pinned first, and cannot be renamed or removed here.

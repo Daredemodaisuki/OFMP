@@ -190,7 +190,7 @@ export function migrateAdministrativeRelations(p) {
     const relation = {
       id: first.id,
       type: 'boundary',
-      tags: { ...(first.tags || {}), ...adminRelationTags(place, p) },
+      tags: replaceOsmTags({}, { ...osmTagObject(first.tags), ...adminRelationTags(place, p) }),
       members,
       extensions: {
         ...(first.extensions ? structuredClone(first.extensions) : {}),
@@ -243,7 +243,7 @@ export function setAdminRelation(p, place, boundary, enabled = true) {
   const next = {
     ...(base ? structuredClone(base) : { id: crypto.randomUUID() }),
     type: 'boundary',
-    tags: { ...(base?.tags || {}), ...adminRelationTags(place, p) },
+    tags: replaceOsmTags({}, { ...osmTagObject(base?.tags), ...adminRelationTags(place, p) }),
     members,
     extensions: {
       ...(base?.extensions ? structuredClone(base.extensions) : {}),

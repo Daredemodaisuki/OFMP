@@ -10,6 +10,7 @@ const { materializeFeatures, invalidateFeatures, adoptFeature } = await import(
   '../../src/editor/runtime/feature-adapter.js'
 );
 const { runtimeProject } = await import('../../src/editor/runtime/runtime-project.js');
+const { osmTagObject } = await import('../../src/editor/entities/tag-keys.js');
 const { copyObjects, pasteObjects } = await import('../../src/editor/geometry/object-edit.js');
 const { splitLineAt } = await import('../../src/editor/geometry/geometry.js');
 const { HistoryCodec } = await import('../../src/editor/state/history-codec.js');
@@ -24,7 +25,7 @@ function fixture() {
   const smart = addFeature(project, 'primary', points([0, 50], [100, 50]), {
     extensions: { smartRoad: { enabled: true, mode: 'divided' } },
   });
-  return { runtime: runtimeFromLayered(toLayeredProject(project)), road, poi, text, smart };
+  return { runtime: runtimeProject(toLayeredProject(project)), road, poi, text, smart };
 }
 
 test('legacy feature fields are live views over the three layers', () => {
@@ -42,7 +43,7 @@ test('legacy feature fields are live views over the three layers', () => {
 
   feature.level = 2;
   feature.structure = 'bridge';
-  const tags = runtime.entities.osm.ways[road.id].tags;
+  const tags = osmTagObject(runtime.entities.osm.ways[road.id].tags);
   assert.equal(tags.layer, '2');
   assert.equal(tags.bridge, 'yes');
   assert.equal(feature.level, 2);
@@ -64,7 +65,7 @@ test('point, text and assembly handles bind to their own records', () => {
   const point = features.find((item) => item.id === poi.id);
   assert.equal(point.geometry, 'point');
   assert.deepEqual(point.nodes, [poi.nodes[0]]);
-  assert.equal(point.tags.amenity, 'cafe');
+  assert.equal(osmTagObject(point.tags).amenity, 'cafe');
   assert.equal(runtime.domain.osmMeta[`osm:node:${poi.nodes[0]}`].featureId, poi.id);
 
   const label = features.find((item) => item.id === text.id);
@@ -101,7 +102,7 @@ test('adoptFeature writes a flat way into all three layers', () => {
   assert.deepEqual(listRefs(runtime), [ref]);
   assert.equal(runtime.domain.osmMeta[ref].category, 'street');
   assert.equal(runtime.render.entities[ref].style.color, '#abcdef');
-  const tags = runtime.entities.osm.ways['way-new'].tags;
+  const tags = osmTagObject(runtime.entities.osm.ways['way-new'].tags);
   assert.equal(tags.oneway, 'yes');
   assert.equal(tags.layer, '1');
   assert.equal(tags.tunnel, 'yes');
@@ -148,7 +149,7 @@ test('adoptFeature supports point and text records', () => {
 
   assert.deepEqual(listRefs(runtime), ['osm:node:n1', 'ofmp:text:text-1']);
   assert.equal(runtime.domain.osmMeta['osm:node:n1'].featureId, 'poi-1');
-  assert.equal(runtime.domain.osmMeta['osm:node:n1'].tags.amenity, 'cafe');
+  assert.equal(osmTagObject(runtime.domain.osmMeta['osm:node:n1'].tags).amenity, 'cafe');
   assert.equal(runtime.entities.ofmp.texts['text-1'].text, '地名');
   assert.equal(runtime.entities.ofmp.texts['text-1'].anchor, 'osm:node:n1');
 

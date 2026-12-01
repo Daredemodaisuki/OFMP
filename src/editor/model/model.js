@@ -37,7 +37,7 @@ import { normalizeProjectLineStyles,normalizeLineStyle } from './line-style-sche
 import { migrateGeometryPaintClass } from '../geometry/paint-order.js';
 import {projectCategory,projectLayerDefinitions,withProjectCatalog,isCustomObjectCategory,validateProjectCatalog,migrateCircleLayer} from './project-catalog.js';
 import { DATA_MODEL_VERSION, FILE_SCHEMA_VERSION, flattenLayeredProject, isLayeredProject, toLayeredProject } from './layered-schema.js';
-import { read, readView, write, remove } from '../entities/tag-keys.js';
+import { isCanonicalOsmTags, read, readView, runtimeOsmTags, write, remove } from '../entities/tag-keys.js';
 import { freeTag } from './field-schema.js';
 import { memberId } from './relation-model.js';
 import { migrateLegacyMultipolygonHoles, migrateMultipolygonMemberGeometry, migratePlanetAtlasMultipolygonHoles } from '../relation/multipolygon.js';
@@ -113,10 +113,45 @@ export function createProject() {
   // Keep the persisted layer style as the baseline for resolver bookkeeping.
   return attachStyleBaselines(project);
 }
+// Flat legacy projects store raw tag keys. Canonicalize once so the migration
+// helpers (read/write/remove) see the same shape as the live runtime.
+function withRuntimeFeatureTags(feature) {
+  if (feature?.tags && !isCanonicalOsmTags(feature.tags))
+    feature.tags = runtimeOsmTags(feature.tags);
+  Object.defineProperty(feature, '__runtimeTags', {
+    value: true,
+    enumerable: false,
+    configurable: true,
+  });
+  return feature;
+}
+
+function withRuntimeTags(project) {
+  if (!project || typeof project !== 'object') return project;
+  const runtimeTags = (tags) =>
+    tags && !isCanonicalOsmTags(tags) ? runtimeOsmTags(tags) : tags;
+  for (const feature of project.features || [])
+    if (feature?.tags) feature.tags = runtimeTags(feature.tags);
+  for (const node of Object.values(project.nodes || {}))
+    if (node?.tags) node.tags = runtimeTags(node.tags);
+  for (const relation of project.relations || [])
+    if (relation?.tags) relation.tags = runtimeTags(relation.tags);
+  Object.defineProperty(project, '__runtimeTags', {
+    value: true,
+    enumerable: false,
+    configurable: true,
+  });
+  return project;
+}
+
 export function validateProject(p,options={}) {
   if (p?.format === 'ofmp' && Number.isInteger(p.dataModelVersion) && p.dataModelVersion > DATA_MODEL_VERSION)
     throw Error('不支持此项目数据模型版本，请使用较新版本的 OFMP。');
-  const normalized = isLayeredProject(p) ? runtimeProject(p, { normalizeRender: true }) : p;
+  const normalized = isLayeredProject(p)
+    ? runtimeProject(p, { normalizeRender: true })
+    : isRuntimeProject(p)
+      ? p
+      : withRuntimeTags(p);
   const validated = withProjectCatalog(normalized,()=>validateProjectData(normalized,options));
   // Validated projects always run on the layered model; callers editing a flat
   // import get the migrated runtime back instead of a silently flat object.
@@ -660,7 +695,7 @@ function addProjectFeature(p, categoryId, points, extra = {}) {
     smartProfile.version = 2;
     smartProfile.mode = 'undivided';
   }
-  const f = ensureProperties({
+  const f = ensureProperties(withRuntimeFeatureTags({
     id: uid(),
     category: categoryId,
     geometry: c.geometry,
@@ -683,7 +718,7 @@ function addProjectFeature(p, categoryId, points, extra = {}) {
         ? (smartProfile.onewayDirection === '-1' ? '-1' : 'yes') : 'no' } : {}),
       ...extra.properties,
     },
-  });
+  }));
   if (f.geometry === 'polygon') {
     delete f.style.width;
     delete f.style.widthM;

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { addFeature, createProject, validateProject } from '../../src/editor/model/model.js';
 import { serializeProject } from '../../src/editor/model/layered-schema.js';
 import { HistoryCodec } from '../../src/editor/state/history-codec.js';
+import { osmTagObject } from '../../src/editor/entities/tag-keys.js';
 
 globalThis.crypto ??= webcrypto;
 
@@ -41,13 +42,18 @@ const canonicalShape = (project) => ({
 
 test('restoring an old hole-only history snapshot yields one stable canonical multipolygon', () => {
   const { project: legacy, areaId } = legacyAreaProject();
-  const oldSnapshot = JSON.stringify(legacy);
+  const raw = JSON.parse(JSON.stringify(legacy));
+  for (const feature of raw.features || []) if (feature.tags) feature.tags = osmTagObject(feature.tags);
+  for (const relation of raw.relations || []) if (relation.tags) relation.tags = osmTagObject(relation.tags);
+  const oldSnapshot = JSON.stringify(raw);
   const current = validateProject(JSON.parse(oldSnapshot));
   const codec = new HistoryCodec();
   codec.capture(current); // history restores into the same layered runtime shape as the editor
 
   const restored = codec.restore(oldSnapshot);
-  const relation = restored.relations.find((item) => item.tags?.type === 'multipolygon');
+  const relation = restored.relations.find(
+    (item) => osmTagObject(item.tags).type === 'multipolygon',
+  );
   assert.ok(relation);
   assert.equal(relation.id, `${areaId}:multipolygon`);
   assert.equal(relation.category, 'water');

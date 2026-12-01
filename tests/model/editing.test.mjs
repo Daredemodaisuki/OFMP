@@ -8,6 +8,7 @@ const { copyNodes, pasteNodes, deleteNodes, moveNodes, nodesInBox } =
 const { arrowLayout, VectorTileCache } = await import("../../src/editor/render/tiles.js");
 const { drawing } = await import("../../src/editor/render/render.js");
 const { scaleDistance } = await import("../../src/editor/render/scale.js");
+const { osmTagObject } = await import("../../src/editor/entities/tag-keys.js");
 const { minimumZoom } = await import("../../src/editor/state/settings.js");
 const { addBridgeSpan } = await import("../../src/editor/geometry/bridges.js");
 const { reverseDirection } = await import("../../src/editor/model/properties.js");
@@ -134,6 +135,6 @@ test('island nesting paints sea, island and lake independent of creation order',
   const svg = drawing(p);
   assert.ok(svg.indexOf(sea.id) < svg.indexOf(island.id));
   assert.ok(svg.indexOf(island.id) < svg.indexOf(lake.id));
-  assert.equal(island.tags.place, 'island');
+  assert.equal(osmTagObject(island.tags).place, 'island');
   assert.equal(validateProject(structuredClone(p)).features[1].category, 'island');
 });

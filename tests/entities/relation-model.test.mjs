@@ -5,6 +5,7 @@ globalThis.crypto ??= webcrypto;
 
 const { createProject, addFeature, validateProject } = await import('../../src/editor/model/model.js');
 const { serializeProject, toLayeredProject } = await import('../../src/editor/model/layered-schema.js');
+const { osmTagObject, runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
 const {
   featureAsMember,
   isLegacyAdminRelation,
@@ -78,7 +79,7 @@ test('legacy administrative relation persists a derived member mirror', () => {
   const relation = restored.relations.find((item) => item.id === 'legacy-admin');
   // 读取旧文件时会迁移为每个地名一条标准 boundary 关系，a/b 不再写出。
   assert.equal(relation.type, 'boundary');
-  assert.equal(relation.tags.boundary, 'administrative');
+  assert.equal(osmTagObject(relation.tags).boundary, 'administrative');
   assert.equal(relation.extensions.administrative.placeId, place.id);
   assert.equal(relation.a, undefined);
   assert.equal(relation.b, undefined);
@@ -106,7 +107,7 @@ test('general relations keep explicit members and tags through a file round trip
   const inner = addFeature(project, 'building', points([2, 2], [4, 2], [4, 4], [2, 4]));
   project.relations.push({
     id: 'mp-1',
-    tags: { type: 'multipolygon', natural: 'water' },
+    tags: runtimeOsmTags({ type: 'multipolygon', natural: 'water' }),
     members: [
       { type: 'way', ref: outer.id, role: 'outer' },
       { type: 'way', ref: inner.id, role: 'inner' },
@@ -118,7 +119,7 @@ test('general relations keep explicit members and tags through a file round trip
 
   const restored = validateProject(data).relations.find((item) => item.id === 'mp-1');
   assert.deepEqual(restored.members, project.relations[0].members);
-  assert.deepEqual(restored.tags, { type: 'multipolygon', natural: 'water' });
+  assert.deepEqual(osmTagObject(restored.tags), { type: 'multipolygon', natural: 'water' });
 });
 
 test('the OSM projection exposes the derived legacy members without mutating the project', () => {
@@ -163,7 +164,7 @@ test('legacy administrative identity wins over a conflicting tags.type', () => {
   const relation = {
     id: 'mixed',
     type: 'administrative-boundary',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     a: 'place',
     b: 'boundary',
   };
@@ -213,7 +214,7 @@ test('way members can be reordered by shared endpoints without moving node membe
   const { project, w1, w2, w3 } = connectivityFixture();
   project.relations.push({
     id: 'route-sort',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [
       { type: 'way', ref: w1.id, role: '' },
       { type: 'node', ref: 'b', role: 'stop' },
@@ -238,7 +239,7 @@ test('multipolygon rings are ordered per role and open rings are reported', () =
   const second = addFeature(project, 'building', [{ id: 'c', x: 10, y: 10 }, { id: 'd', x: 0, y: 10 }, { id: 'a', x: 0, y: 0 }]);
   project.relations.push({
     id: 'ring',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     members: [
       { type: 'way', ref: second.id, role: 'outer' },
       { type: 'way', ref: first.id, role: 'outer' },
@@ -268,7 +269,7 @@ test('restriction slots expose and replace from/via/to members', () => {
   const { project, w1, w2 } = connectivityFixture();
   project.relations.push({
     id: 'turn',
-    tags: { type: 'restriction', restriction: 'no_left_turn' },
+    tags: runtimeOsmTags({ type: 'restriction', restriction: 'no_left_turn' }),
     members: [
       { type: 'way', ref: w1.id, role: 'from' },
       { type: 'node', ref: 'b', role: 'via' },
@@ -297,7 +298,7 @@ test('restriction slots expose and replace from/via/to members', () => {
 
   project.relations.push({
     id: 'bad-turn',
-    tags: { type: 'restriction' },
+    tags: runtimeOsmTags({ type: 'restriction' }),
     members: [{ type: 'way', ref: w1.id, role: 'from' }],
   });
   const codes = validateRelation(project, project.relations[1]).map((issue) => issue.code);
@@ -308,7 +309,7 @@ test('route connectivity warnings disappear once segments are ordered', () => {
   const { project, w1, w2, w3 } = connectivityFixture();
   project.relations.push({
     id: 'route-warn',
-    tags: { type: 'route' },
+    tags: runtimeOsmTags({ type: 'route' }),
     members: [
       { type: 'way', ref: w1.id, role: '' },
       { type: 'way', ref: w2.id, role: '' },

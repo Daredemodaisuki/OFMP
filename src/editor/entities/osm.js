@@ -1,6 +1,7 @@
 import { isTextFeature } from '../model/catalog.js';
 import { isLegacyAdminRelation, relationMembers } from '../model/relation-model.js';
 import { isAreaRing } from '../geometry/stitch.js';
+import { osmTagObject } from './tag-keys.js';
 import { osmRef, parseRef } from './ref.js';
 
 const oidOf = (value) => {
@@ -27,14 +28,14 @@ const wayEntry = (feature) => ({
   // OSM requires area ways to repeat the first node; drawn areas keep the
   // closing edge implicit, so the exporter has to normalise it.
   closed: isAreaRing(feature),
-  tags: { ...(feature.tags || {}) },
+  tags: osmTagObject(feature.tags),
   osm: feature.osm || null,
 });
 
 const relationEntry = (project, relation) => ({
   id: relation.id,
   oid: oidOf(relation),
-  tags: relation.tags ? { ...relation.tags } : { type: relation.type },
+  tags: relation.tags ? osmTagObject(relation.tags) : { type: relation.type },
   members: relationMembers(project, relation),
   // Legacy administrative relations keep their a/b pair authoritative while the
   // member mirror is derived; general relations are members-first.
@@ -53,7 +54,7 @@ function pointTags(project) {
     if (feature.geometry !== 'point' || isTextFeature(feature)) continue;
     const nodeId = feature.nodes?.[0];
     if (!nodeId) continue;
-    tags.set(nodeId, { ...(tags.get(nodeId) || {}), ...(feature.tags || {}) });
+    tags.set(nodeId, { ...(tags.get(nodeId) || {}), ...osmTagObject(feature.tags) });
   }
   return tags;
 }

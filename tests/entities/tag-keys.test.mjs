@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const {
@@ -13,6 +13,7 @@ const {
   rawOfmpKey,
   canonicalOsmTags,
   rawOsmTags,
+  runtimeOsmTags,
   canonicalDomainProperties,
   rawDomainProperties,
   isCanonicalOsmTags,
@@ -152,7 +153,7 @@ test('empty string values are preserved by conversion', () => {
 });
 
 test('osmTagMap is the whole-map boundary for tags', () => {
-  const tags = { highway: 'residential', 'name:zh': '甲' };
+  const tags = runtimeOsmTags({ highway: 'residential', 'name:zh': '甲' });
   const map = osmTagMap(tags);
   assert.equal(map.get('highway'), 'residential');
   assert.equal(map.get('name:zh'), '甲');
@@ -194,19 +195,19 @@ test('read/write/remove/has/readView are the field-level entry', () => {
   assert.equal(read(feature, oneway), 'no');
   assert.equal(has(feature, oneway), false);
   write(feature, oneway, 'yes');
-  assert.equal(feature.tags.oneway, 'yes');
+  assert.equal(osmTagObject(feature.tags).oneway, 'yes');
   assert.equal(has(feature, oneway), true);
   assert.equal(readView(feature, oneway), 'yes');
 
   // 默认值等价于不写标签，镜像视图仍保留作者值。
   write(feature, oneway, 'no');
-  assert.equal('oneway' in feature.tags, false);
+  assert.equal('oneway' in osmTagObject(feature.tags), false);
   assert.equal(feature.properties.oneway, 'no');
   assert.equal(read(feature, oneway), 'no');
 
   write(feature, flow, 'backward');
   assert.equal(feature.properties.flow, 'backward');
-  assert.equal('flow' in feature.tags, false);
+  assert.equal('flow' in osmTagObject(feature.tags), false);
   remove(feature, flow);
   assert.equal(has(feature, flow), false);
   assert.equal(read(feature, flow), 'forward');
@@ -236,6 +237,29 @@ function sourceFiles(dir) {
         : [];
   });
 }
+const DIRECT_TAG_ACCESS = /\.tags(?:\?\.|\.)\s*[\w\[]/;
+const RAW_TAG_ACCESS_BOUNDARIES = [
+  join(SRC_ROOT, 'osm'),
+  join(SRC_ROOT, 'building'),
+  join(SRC_ROOT, 'editor', 'model', 'layered-schema.js'),
+  // Fill results carry file-shaped source records from the worker.
+  join(SRC_ROOT, 'editor', 'fill', 'result.js'),
+];
+test('business code reads tags through the field accessors', () => {
+  const offenders = sourceFiles(SRC_ROOT)
+    .filter((file) => !file.includes(`${sep}vendor${sep}`))
+    .filter(
+      (file) =>
+        !RAW_TAG_ACCESS_BOUNDARIES.some(
+          (boundary) => file === boundary || file.startsWith(boundary + sep),
+        ),
+    )
+    .map((file) => [file, readFileSync(file, 'utf8').match(DIRECT_TAG_ACCESS)])
+    .filter(([, match]) => match)
+    .map(([file, match]) => `${file}: ${match[0]}`);
+  assert.deepEqual(offenders, []);
+});
+
 test('single-field map helpers stay internal to tag-keys.js', () => {
   const offenders = sourceFiles(SRC_ROOT)
     .filter((file) => !file.endsWith('tag-keys.js'))

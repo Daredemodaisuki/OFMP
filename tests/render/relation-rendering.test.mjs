@@ -17,6 +17,7 @@ const {
   relationVisibleAtZoom,
   stitchChains,
 } = await import('../../src/editor/render/relation.js');
+const { runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
 
 function putNodes(project, entries) {
   for (const [id, x, y] of entries) project.nodes[id] = { x, y };
@@ -37,7 +38,7 @@ function multipolygonFixture() {
   const inner = line(project, ['i1', 'i2', 'i3', 'i4', 'i1']);
   project.relations.push({
     id: 'mp',
-    tags: { type: 'multipolygon', natural: 'water' },
+    tags: runtimeOsmTags({ type: 'multipolygon', natural: 'water' }),
     members: [
       { type: 'way', ref: outerA.id, role: 'outer' },
       { type: 'way', ref: outerB.id, role: 'outer' },
@@ -70,7 +71,7 @@ test('drawn areas that close implicitly still stitch into a multipolygon', () =>
   assert.notEqual(outer.nodes[0], outer.nodes.at(-1));
   project.relations.push({
     id: 'mp',
-    tags: { type: 'multipolygon', natural: 'water' },
+    tags: runtimeOsmTags({ type: 'multipolygon', natural: 'water' }),
     members: [
       { type: 'way', ref: outer.id, role: 'outer' },
       { type: 'way', ref: inner.id, role: 'inner' },
@@ -108,7 +109,7 @@ test('multipolygon relations take their area style from relation tags', () => {
   assert.match(markup, new RegExp(`fill="${project.styles.water.color}"`));
   assert.match(markup, /fill-opacity="0.55"/);
 
-  relation.tags = { type: 'multipolygon', natural: 'wood' };
+  relation.tags = runtimeOsmTags({ type: 'multipolygon', natural: 'wood' });
   assert.equal(relationAreaCategory(relation), 'wood');
   const wood = relationMarkup(project, relation, { scale: 1 });
   assert.match(wood, new RegExp(`fill="${project.styles.wood.color}"`));
@@ -116,7 +117,7 @@ test('multipolygon relations take their area style from relation tags', () => {
 
 test('multipolygon relations without area tags keep the relation colour', () => {
   const { project, relation } = multipolygonFixture();
-  relation.tags = { type: 'multipolygon' };
+  relation.tags = runtimeOsmTags({ type: 'multipolygon' });
   assert.equal(relationAreaCategory(relation), null);
   const markup = relationMarkup(project, relation, { scale: 1 });
   assert.match(markup, /fill-opacity="0.16"/);
@@ -128,7 +129,7 @@ test('an unclosed multipolygon is reported instead of silently filled', () => {
   const way = line(project, ['a', 'b']);
   project.relations.push({
     id: 'open',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     members: [{ type: 'way', ref: way.id, role: 'outer' }],
   });
 
@@ -146,7 +147,7 @@ test('boundary relations expose member geometry but contribute no paint', () => 
   putNodes(project, [['label', 2, 2]]);
   project.relations.push({
     id: 'admin',
-    tags: { type: 'boundary', boundary: 'administrative', admin_level: '8', name: '青屿市' },
+    tags: runtimeOsmTags({ type: 'boundary', boundary: 'administrative', admin_level: '8', name: '青屿市' }),
     members: [
       { type: 'way', ref: way.id, role: 'outer' },
       { type: 'node', ref: 'label', role: 'label' },
@@ -189,7 +190,7 @@ test('route order and restriction via markers follow member roles', () => {
   const second = line(project, ['b', 'c']);
   project.relations.push({
     id: 'route',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [
       { type: 'way', ref: first.id, role: '' },
       { type: 'node', ref: 'b', role: 'stop' },
@@ -201,7 +202,7 @@ test('route order and restriction via markers follow member roles', () => {
 
   project.relations.push({
     id: 'turn',
-    tags: { type: 'restriction', restriction: 'no_left_turn' },
+    tags: runtimeOsmTags({ type: 'restriction', restriction: 'no_left_turn' }),
     members: [
       { type: 'way', ref: first.id, role: 'from' },
       { type: 'node', ref: 'b', role: 'via' },
@@ -252,7 +253,7 @@ function routeFixture() {
   const way = line(project, ['a', 'b']);
   project.relations.push({
     id: 'route',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [{ type: 'way', ref: way.id, role: '' }],
   });
   return { project, relation: project.relations[0] };
@@ -309,10 +310,10 @@ test('relation candidates order containing multipolygons by area, then nearby ty
   const small = line(project, ['s1', 's2', 's3', 's4', 's1']);
   const large = line(project, ['l1', 'l2', 'l3', 'l4', 'l1']);
   project.relations.push(
-    { id: 'large', tags: { type: 'multipolygon' }, members: [{ type: 'way', ref: large.id, role: 'outer' }] },
-    { id: 'small', tags: { type: 'multipolygon' }, members: [{ type: 'way', ref: small.id, role: 'outer' }] },
-    { id: 'route', tags: { type: 'route', route: 'bus' }, members: [{ type: 'way', ref: small.id, role: '' }] },
-    { id: 'far', tags: { type: 'route', route: 'bus' }, members: [{ type: 'way', ref: large.id, role: '' }] },
+    { id: 'large', tags: runtimeOsmTags({ type: 'multipolygon' }), members: [{ type: 'way', ref: large.id, role: 'outer' }] },
+    { id: 'small', tags: runtimeOsmTags({ type: 'multipolygon' }), members: [{ type: 'way', ref: small.id, role: 'outer' }] },
+    { id: 'route', tags: runtimeOsmTags({ type: 'route', route: 'bus' }), members: [{ type: 'way', ref: small.id, role: '' }] },
+    { id: 'far', tags: runtimeOsmTags({ type: 'route', route: 'bus' }), members: [{ type: 'way', ref: large.id, role: '' }] },
   );
   const ids = relationCandidatesAt(project, { x: 5, y: 5 }, { tolerance: 6 })
     .map((candidate) => candidate.relation.id);
@@ -327,7 +328,7 @@ test('hitRelation can restrict left-click selection to multipolygons', () => {
   const way = line(project, ['a', 'b']);
   project.relations.push({
     id: 'route',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [{ type: 'way', ref: way.id, role: '' }],
   });
   assert.equal(hitRelation(project, { x: 5, y: 0 }, { tolerance: 1 })?.relationId, 'route');

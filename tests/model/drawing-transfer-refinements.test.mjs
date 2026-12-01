@@ -8,6 +8,7 @@ import { roadWidth } from '../../src/editor/render/road-width.js';
 import { arrowLayout, VectorTileCache } from '../../src/editor/render/tiles.js';
 import { projectSettingFields } from '../../src/editor/ui/project-settings.js';
 import { settings, simplifyTolerance } from '../../src/editor/state/settings.js';
+import { osmTagObject } from '../../src/editor/entities/tag-keys.js';
 import { deriveSmartProject } from '../../src/smart-roads/model/derived-project.js';
 import { detachRoadPart } from '../../src/smart-roads/model/detach-part.js';
 import { connectSmartRoadCrossings } from '../../src/smart-roads/model/smart-topology.js';
@@ -156,19 +157,19 @@ test('classification tags change with the layer while descriptive properties sur
   road.properties.description='Keep this note';
   transferObjects(p,[road],'trunk_link',{preserveAttributes:true});
   assert.equal(road.properties.highway,'trunk_link');
-  assert.equal(road.tags.highway,'trunk_link');
+  assert.equal(osmTagObject(road.tags).highway,'trunk_link');
   assert.equal(road.properties.description,'Keep this note');
   const area=addFeature(p,'water',triangle);
   transferObjects(p,[area],'trunk_link',{preserveAttributes:true});
-  assert.equal(area.tags.natural,undefined);
-  assert.equal(area.tags.highway,'trunk_link');
+  assert.equal(osmTagObject(area.tags).natural,undefined);
+  assert.equal(osmTagObject(area.tags).highway,'trunk_link');
 });
 test('transferring a smart source updates the classification identity of its materialized mains',()=>{
   const p=createProject(),source=addFeature(p,'primary',triangle.slice(0,2)),scene=deriveSmartProject(p);
   const members=scene.features.filter(f=>f.extensions?.smartPart?.parent===source.id&&f.extensions.smartPart.role==='main').map(f=>detachRoadPart(p,scene,f));
   const childrenOf=new Map([[source.id,members.map(f=>f.id)]]),byId=new Map(p.features.map(f=>[f.id,f]));
   transferObjects(p,[source],'secondary',{preserveAttributes:true,childrenOf,lookup:id=>byId.get(id)});
-  for(const child of members){assert.equal(child.category,'secondary');assert.equal(child.tags.highway,'secondary');assert.equal(child.properties.highway,'secondary');}
+  for(const child of members){assert.equal(child.category,'secondary');assert.equal(osmTagObject(child.tags).highway,'secondary');assert.equal(child.properties.highway,'secondary');}
 });
 
 for (const category of ['water', 'building', 'custom_polygon']) {

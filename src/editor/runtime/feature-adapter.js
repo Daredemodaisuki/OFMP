@@ -1,6 +1,12 @@
 import { isTextFeature } from '../model/catalog.js';
 import { ensureProperties, osmViewOf } from '../model/properties.js';
-import { osmTagMap, read } from '../entities/tag-keys.js';
+import {
+  isCanonicalOsmTags,
+  osmTagMap,
+  osmTagObject,
+  read,
+  runtimeOsmTags,
+} from '../entities/tag-keys.js';
 import { freeTag } from '../model/field-schema.js';
 import { ofmpRef, osmRef, parseRef } from '../entities/ref.js';
 import { entityRecord, listRefs, removeEntity } from './layered-runtime.js';
@@ -290,6 +296,9 @@ export function cloneFeature(project, feature, { id } = {}) {
   const record = structuredClone(feature);
   delete record.__ref;
   record.id = id ?? crypto.randomUUID();
+  // Detached records are file-shaped; live handles remain the only runtime-shaped
+  // features. Callers may freely mutate the clone or feed it back into adoptFeature.
+  if (record.tags) record.tags = osmTagObject(record.tags);
   return record;
 }
 
@@ -443,7 +452,18 @@ export function adoptFeature(project, record, { invalidate = true, siblings = nu
   const id = record.id;
   if (!id) throw Error('新要素缺少 id');
   const geometry = record.geometry || 'line';
-  const { tags, domainProperties } = osmViewOf(record);
+  // `record` is file-shaped (tools, clipboard, import, or a detached clone).
+  // Project through runtime keys, then convert the file-shaped projection back
+  // before writing it into the live layers.
+  const runtimeTags =
+    record.__runtimeTags || isCanonicalOsmTags(record.tags)
+      ? record.tags
+      : runtimeOsmTags(record.tags);
+  const { tags: fileTags, domainProperties } = osmViewOf({
+    ...record,
+    tags: runtimeTags,
+  });
+  const tags = runtimeOsmTags(fileTags);
   const extraFields = extraOf(record);
   const extraEntry = hasKeys(extraFields) ? { extra: structuredClone(extraFields) } : {};
   const structureEntry =
@@ -467,7 +487,7 @@ export function adoptFeature(project, record, { invalidate = true, siblings = nu
       displayName: record.name || undefined,
       properties: structuredClone(record.properties || {}),
       level: record.level ?? 0, structure: record.structure ?? 'ground',
-      tags: { ...(record.tags || {}) },
+      tags: { ...runtimeTags },
       extensions: structuredClone(record.extensions || {}),
       ...extraEntry,
     };

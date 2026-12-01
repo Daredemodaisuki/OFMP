@@ -1,5 +1,6 @@
 import { isTextFeature } from './catalog.js';
 import { nativeAssemblyRecords } from '../entities/native.js';
+import { isCanonicalOsmTags, osmTagObject, runtimeOsmTags } from '../entities/tag-keys.js';
 import { isAreaRing } from '../geometry/stitch.js';
 import { osmViewOf } from './properties.js';
 import { relationMembers } from './relation-model.js';
@@ -24,6 +25,36 @@ const pruneUndefined = (value) => {
   return result;
 };
 const hasKeys = (value) => value && Object.keys(value).length > 0;
+const isRuntimeInput = (value) =>
+  value?.__runtimeLayered === true ||
+  value?.__runtimeTags === true ||
+  (Array.isArray(value?.features) &&
+    value.features.some((feature) => feature && Object.hasOwn(feature, '__ref')));
+// `toLayeredProject` accepts either a live runtime project or a detached flat
+// project. Live handles already carry runtime keys; flat records are file-shaped
+// and must be converted once before the projection reads them.
+const withRuntimeTags = (value) => {
+  if (!value) return value;
+  const runtimeTags = (tags) =>
+    tags && !isCanonicalOsmTags(tags) ? runtimeOsmTags(tags) : tags;
+  const project = { ...value };
+  if (Array.isArray(value.features))
+    project.features = value.features.map((feature) =>
+      feature?.tags ? { ...feature, tags: runtimeTags(feature.tags) } : feature,
+    );
+  if (value.nodes)
+    project.nodes = Object.fromEntries(
+      Object.entries(value.nodes).map(([id, node]) => [
+        id,
+        node?.tags ? { ...node, tags: runtimeTags(node.tags) } : node,
+      ]),
+    );
+  if (Array.isArray(value.relations))
+    project.relations = value.relations.map((relation) =>
+      relation?.tags ? { ...relation, tags: runtimeTags(relation.tags) } : relation,
+    );
+  return project;
+};
 const osmMeta = (value) => {
   if (!value) return null;
   const { id, ...rest } = value;
@@ -88,14 +119,15 @@ export function toLayeredProject(input) {
   // read-only projections do not mutate their input.
   const hasAtlasHoles = Object.values(input?.extensions?.planetAtlas?.features || {})
     .some((feature) => feature?.holes?.some((ring) => ring?.length >= 3));
-  const project = hasLegacyMultipolygonHoles(input) || hasAtlasHoles
-    ? (() => {
-        const copy = structuredClone(input);
-        migrateLegacyMultipolygonHoles(copy);
-        migratePlanetAtlasMultipolygonHoles(copy);
-        return copy;
-      })()
-    : input;
+  const runtimeInput = isRuntimeInput(input);
+  // Normalize before migration: the hole migrations read and write tags through
+  // the runtime accessors, so they must not see file-shaped keys.
+  let project = runtimeInput ? input : withRuntimeTags(input);
+  if (hasLegacyMultipolygonHoles(project) || hasAtlasHoles) {
+    project = structuredClone(project);
+    migrateLegacyMultipolygonHoles(project);
+    migratePlanetAtlasMultipolygonHoles(project);
+  }
   const entities = {
     osm: { nodes: {}, ways: {}, relations: {} },
     ofmp: { assemblies: {}, texts: {}, guides: {} },
@@ -146,7 +178,7 @@ export function toLayeredProject(input) {
 
   for (const [id, node] of Object.entries(project.nodes || {})) {
     if (sharedNodeIds.has(id)) {
-      entities.osm.nodes[id] = node;
+      entities.osm.nodes[id] = node.tags ? { ...node, tags: osmTagObject(node.tags) } : node;
       continue;
     }
     const nodeTags = pointTagsByNode.get(id) || {};
@@ -202,12 +234,12 @@ export function toLayeredProject(input) {
         id: feature.id,
         kind: 'text',
         anchor,
-        text: feature.name || feature.tags?.name || '',
+        text: feature.name || osmTagObject(feature.tags).name || '',
         exportPolicy: feature.extensions?.exportPolicy || 'convertWithTags',
       };
       domain.ofmpMeta[nativeRef('text', feature.id)] = {
         ...nativeMeta,
-        tags: clone(feature.tags || {}),
+        tags: osmTagObject(feature.tags),
         extensions: clone(feature.extensions || {}),
       };
       render.entities[nativeRef('text', feature.id)] = renderEntry(feature);
@@ -280,7 +312,7 @@ export function toLayeredProject(input) {
     entities.osm.relations[relation.id] = {
       id: relation.id,
       oid: oidOf(relation),
-      tags: clone(relation.tags || { type: relation.type }),
+      tags: relation.tags ? osmTagObject(relation.tags) : { type: relation.type },
       // Legacy `{a,b}` administrative relations get a derived member mirror on
       // every save, so a planet remap of `a`/`b` can never leave stale members.
       members: relationMembers(project, relation),

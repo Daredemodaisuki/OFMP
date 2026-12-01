@@ -10,6 +10,7 @@ import { createProject, addFeature, validateProject, removeFeature, removeFeatur
 import { booleanPreview, xorParts, applyAreaResult, applyAreaParts, holePreview } from "../../src/editor/geometry/area-operations.js";
 import { containsPoint, ringPoints, featureInBox, featureInRegion } from "../../src/editor/geometry/rings.js";
 import { pointInPolygon, polygonArea } from "../../src/editor/geometry/line-math.js";
+import { osmTagObject } from "../../src/editor/entities/tag-keys.js";
 import { simplifyPreview, applySimplification,
   simplifyPolylinePoints } from "../../src/editor/geometry/simplify.js";
 import { inspectMap } from "../../src/editor/validation/map-check.js";
@@ -107,7 +108,7 @@ test('multipolygon holes remain real member geometry through save, selection, co
   const [f] = applyAreaResult(p, [a.id, b.id], booleanPreview(p, [a.id, b.id], 'difference'), {
     preserveIds: [b.id],
   });
-  const relation = p.relations.find((item) => item.tags?.type === 'multipolygon');
+  const relation = p.relations.find((item) => osmTagObject(item.tags).type === 'multipolygon');
   assert.ok(relation);
   assert.equal(relation.name, '湖');
   assert.equal(relation.category, 'water');
@@ -132,7 +133,7 @@ test('multipolygon holes remain real member geometry through save, selection, co
   const copies = pasteObjects(p, copyObjects(p, memberIds), { x: 0, y: 0 });
   const copiedIds = new Set(copies.map((copy) => copy.id));
   const copiedRelation = p.relations.find((item) =>
-    item.id !== relation.id && item.tags?.type === 'multipolygon' &&
+    item.id !== relation.id && osmTagObject(item.tags).type === 'multipolygon' &&
     item.members.every((member) => copiedIds.has(member.ref)));
   assert.ok(copiedRelation);
   assert.deepEqual(copiedRelation.members.map((member) => member.role).sort(), ['inner', 'outer']);

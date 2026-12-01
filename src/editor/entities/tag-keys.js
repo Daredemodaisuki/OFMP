@@ -80,9 +80,9 @@ export function assertDomainProperties(properties, label = 'domainProperties') {
  * functions to `osmKey()` / `ofmpKey()` is the single change that turns on the
  * full runtime namespace. Call sites must never read/write a tag map directly.
  */
-const runtimeOsmKey = (rawKey) => rawKey;
+const runtimeOsmKey = (rawKey) => osmKey(rawKey);
 const runtimeOfmpKey = (rawKey) => rawKey;
-const runtimeRawOsmKey = (key) => key;
+const runtimeRawOsmKey = (key) => rawOsmKey(key);
 const runtimeRawOfmpKey = (key) => key;
 
 const getOsmTag = (tags, rawKey, fallback = undefined) => {
@@ -121,6 +121,16 @@ export function osmTagEntries(tags) {
 /** Raw-key snapshot of the current runtime tags. */
 export function osmTagObject(tags) {
   return Object.fromEntries(osmTagEntries(tags));
+}
+
+/**
+ * File/raw tags -> runtime tags under the current namespace mode.
+ *
+ * Callers must pass file-shaped input. Once the runtime namespace is enabled,
+ * passing an already-runtime-shaped map would add the prefix twice.
+ */
+export function runtimeOsmTags(tags) {
+  return Object.fromEntries(ownEntries(tags).map(([key, value]) => [runtimeOsmKey(key), value]));
 }
 
 const getDomainValue = (properties, rawKey, fallback = undefined) => {

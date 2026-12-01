@@ -47,8 +47,10 @@ const viewField = (key, defaultValue) => ({ kind: 'properties', key, defaultValu
  * rewritten by merely opening a file.
  */
 export function osmViewOf(record) {
-  const tags = osmTagObject(record.tags);
-  const map = osmTagMap(tags);
+  // Input tags are runtime-shaped. Copy before projecting: this function must
+  // never mutate the live feature, and the returned tags must stay file-shaped.
+  const runtimeTags = { ...(record.tags || {}) };
+  const map = osmTagMap(runtimeTags);
   const domainProperties = {};
   const fixed = categorySemantics(record.category);
   const fields = new Map(propertyFields(record.category).map((field) => [field.key, field]));
@@ -84,7 +86,7 @@ export function osmViewOf(record) {
     map.delete('bridge');
     map.delete('tunnel');
   }
-  return { tags, domainProperties };
+  return { tags: osmTagObject(runtimeTags), domainProperties };
 }
 
 const propertyDefaults = new Map();

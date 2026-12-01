@@ -6,6 +6,7 @@ import { crossSection } from '../geometry/cross-section.js';
 import { offsetPath } from '../geometry/offset-path.js';
 import { roadProfile } from '../model/profile.js';
 import { smartBandProperties } from '../model/member-properties.js';
+import { osmTagObject, runtimeOsmTags } from '../../editor/entities/tag-keys.js';
 import { applyRoadProfile } from '../model/profile.js';
 import { partIntervals } from '../model/part-overrides.js';
 import { isPersistentSmartMember, legacyDetachedPart, smartMemberPart, smartMemberParts } from '../model/smart-member.js';
@@ -285,12 +286,12 @@ function generateBand(scene, project, feature, band, bands) {
               ...(override.color !== undefined ? { color: override.color } : band.color ? { color: band.color } : {}),
             },
             properties: derivedProperties,
-            tags: {
+            tags: runtimeOsmTags({
               ...(band.role === 'main' && !override.category
-                ? feature.tags
+                ? osmTagObject(feature.tags)
                 : category(categoryId).osm),
               ...derivedSemanticTags(derivedProperties),
-            },
+            }),
             spans: inheritsStructureSpans ? sourceSpans(feature, nodes, segment, path, scene) : [],
             extensions: {
               smartPart: {

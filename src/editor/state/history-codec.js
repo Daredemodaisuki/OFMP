@@ -2,6 +2,7 @@ import { allNodes } from "../geometry/rings.js";
 import { styleContext, restoreStyleContext } from "../model/style-context.js";
 import { HistoryAssetStore, assetDigest } from './history-asset-store.js';
 import { normalizePlanetRoadMetrics } from '../../planet/road-metrics.js';
+import { osmTagObject } from '../entities/tag-keys.js';
 import { toLayeredProject } from '../model/layered-schema.js';
 import { isRuntimeProject, runtimeProject } from '../runtime/runtime-project.js';
 import { materializeFeatures } from '../runtime/feature-adapter.js';
@@ -283,6 +284,7 @@ export class HistoryCodec {
           ? f
           : {
               ...f,
+              ...(f.tags ? { tags: this.layered ? osmTagObject(f.tags) : f.tags } : {}),
               nodes: this.compactChain(f.nodes),
               ...(f.holes
                 ? { holes: f.holes.map((r) => this.compactChain(r)) }

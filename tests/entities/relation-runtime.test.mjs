@@ -19,6 +19,7 @@ const {
 const { validateRelation, validateRelations } = await import('../../src/editor/relation/validate.js');
 const { memberKey } = await import('../../src/editor/model/relation-model.js');
 const { copyObjects, pasteObjects } = await import('../../src/editor/geometry/object-edit.js');
+const { osmTagObject, runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -30,7 +31,7 @@ function fixture() {
   const street = addFeature(project, 'street', points([0, 20], [20, 20]));
   project.relations.push({
     id: 'mp',
-    tags: { type: 'multipolygon', natural: 'water' },
+    tags: runtimeOsmTags({ type: 'multipolygon', natural: 'water' }),
     members: [
       { type: 'way', ref: outerA.id, role: 'outer' },
       { type: 'way', ref: outerB.id, role: 'outer' },
@@ -39,7 +40,7 @@ function fixture() {
   });
   project.relations.push({
     id: 'route',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [
       { type: 'way', ref: street.id, role: '' },
       { type: 'node', ref: street.nodes[0], role: 'stop' },
@@ -47,7 +48,7 @@ function fixture() {
   });
   project.relations.push({
     id: 'master',
-    tags: { type: 'route_master', route_master: 'bus' },
+    tags: runtimeOsmTags({ type: 'route_master', route_master: 'bus' }),
     members: [{ type: 'relation', ref: 'route', role: '' }],
   });
   return { project, outerA, outerB, inner, street };
@@ -57,7 +58,7 @@ test('relation index answers member, type, parent and child lookups', () => {
   const { project, outerA, street } = fixture();
   const index = buildRelationIndex(project);
 
-  assert.equal(index.relationById.get('mp').tags.natural, 'water');
+  assert.equal(osmTagObject(index.relationById.get('mp').tags).natural, 'water');
   assert.deepEqual([...index.relationsOfType('multipolygon')], ['mp']);
   assert.deepEqual([...index.relationsForMember('way', outerA.id)], ['mp']);
   assert.deepEqual([...index.relationsForMember('node', street.nodes[0])], ['route']);
@@ -80,8 +81,8 @@ test('legacy administrative relations are indexed through derived members', () =
 test('relation cycles are detected instead of recursing forever', () => {
   const project = createProject();
   project.relations.push(
-    { id: 'a', tags: { type: 'route_master' }, members: [{ type: 'relation', ref: 'b', role: '' }] },
-    { id: 'b', tags: { type: 'route' }, members: [{ type: 'relation', ref: 'a', role: '' }] },
+    { id: 'a', tags: runtimeOsmTags({ type: 'route_master' }), members: [{ type: 'relation', ref: 'b', role: '' }] },
+    { id: 'b', tags: runtimeOsmTags({ type: 'route' }), members: [{ type: 'relation', ref: 'a', role: '' }] },
   );
   const cycles = relationCycles(project);
   assert.equal(cycles.length, 1);
@@ -122,7 +123,7 @@ test('member commands add, dedupe, reorder, retag and remove', () => {
 
   assert.equal(removeMembers(project, 'created', [`way:${inner.id}`]), 1);
   setRelationTags(project, 'created', { type: 'multipolygon', natural: 'wood' });
-  assert.deepEqual(relation.tags, { type: 'multipolygon', natural: 'wood' });
+  assert.deepEqual(osmTagObject(relation.tags), { type: 'multipolygon', natural: 'wood' });
   assert.equal(deleteRelation(project, 'created'), true);
   assert.equal(relationById(project, 'created'), null);
 });
@@ -164,7 +165,7 @@ test('validation reports missing, duplicate, role and structure problems', () =>
   const { project, outerA } = fixture();
   project.relations.push({
     id: 'broken',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     members: [
       { type: 'way', ref: outerA.id, role: 'bogus' },
       { type: 'way', ref: outerA.id, role: 'bogus' },
@@ -179,7 +180,7 @@ test('validation reports missing, duplicate, role and structure problems', () =>
 
   project.relations.push({
     id: 'no-outer',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     members: [{ type: 'way', ref: outerA.id, role: 'inner' }],
   });
   assert.ok(
@@ -188,7 +189,7 @@ test('validation reports missing, duplicate, role and structure problems', () =>
 
   project.relations.push({
     id: 'self',
-    tags: { type: 'route_master' },
+    tags: runtimeOsmTags({ type: 'route_master' }),
     members: [{ type: 'relation', ref: 'self', role: '' }],
   });
   const selfCodes = validateRelation(project, relationById(project, 'self')).map((item) => item.code);
@@ -230,7 +231,9 @@ test('copying and pasting objects remaps relation members and drops OSM metadata
   const clip = copyObjects(project, [outerA.id, outerB.id, inner.id]);
   assert.equal(clip.relations.length, 1);
   const inserted = pasteObjects(project, clip, { x: 100, y: 100 });
-  const pasted = project.relations.find((relation) => relation.id !== 'mp' && relation.tags?.type === 'multipolygon');
+  const pasted = project.relations.find(
+    (relation) => relation.id !== 'mp' && osmTagObject(relation.tags).type === 'multipolygon',
+  );
   assert.ok(pasted);
   assert.equal(pasted.oid, undefined);
   const insertedIds = new Set(inserted.map((feature) => feature.id));
@@ -239,11 +242,15 @@ test('copying and pasting objects remaps relation members and drops OSM metadata
   const routeClip = copyObjects(project, [street.id]);
   assert.equal(routeClip.relations.length, 2);
   const routeInserted = pasteObjects(project, routeClip, { x: 0, y: 100 });
-  const route = project.relations.find((relation) => relation.id !== 'route' && relation.tags?.type === 'route');
+  const route = project.relations.find(
+    (relation) => relation.id !== 'route' && osmTagObject(relation.tags).type === 'route',
+  );
   const streetCopy = routeInserted.find((feature) => feature.category === street.category);
   const stop = route.members.find((member) => member.type === 'node');
   assert.equal(streetCopy.nodes.includes(stop.ref), true);
-  const master = project.relations.find((relation) => relation.id !== 'master' && relation.tags?.type === 'route_master');
+  const master = project.relations.find(
+    (relation) => relation.id !== 'master' && osmTagObject(relation.tags).type === 'route_master',
+  );
   assert.deepEqual(master.members, [{ type: 'relation', ref: route.id, role: '' }]);
 });
 
@@ -252,7 +259,7 @@ test('a conflicting tags.type cannot unlock legacy editing while validating as m
   const mixed = {
     id: 'mixed',
     type: 'administrative-boundary',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     a: 'missing-place',
     b: 'missing-boundary',
   };

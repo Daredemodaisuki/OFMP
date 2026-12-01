@@ -7,6 +7,7 @@ const { createProject, addFeature } = await import('../../src/editor/model/model
 const { validateRelation, validateRelations } = await import('../../src/editor/relation/validate.js');
 const { createMultipolygon } = await import('../../src/editor/relation/multipolygon.js');
 const { relationConnectivity } = await import('../../src/editor/relation/tools.js');
+const { runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -35,7 +36,7 @@ test('administrative boundary relations report open rings and missing admin_leve
   project.relations.push({
     id: 'boundary',
     type: 'boundary',
-    tags: { type: 'boundary', boundary: 'administrative' },
+    tags: runtimeOsmTags({ type: 'boundary', boundary: 'administrative' }),
     members: [
       { type: 'node', ref: boundary.nodes[0], role: 'label' },
       { type: 'way', ref: boundary.id, role: 'outer' },
@@ -51,7 +52,7 @@ test('closed boundary rings with a node label pass the structural checks', () =>
   project.relations.push({
     id: 'ring',
     type: 'boundary',
-    tags: { type: 'boundary', boundary: 'administrative', admin_level: '8' },
+    tags: runtimeOsmTags({ type: 'boundary', boundary: 'administrative', admin_level: '8' }),
     members: [
       { type: 'node', ref: boundary.nodes[0], role: 'label' },
       { type: 'way', ref: boundary.id, role: 'outer' },
@@ -78,7 +79,7 @@ test('a closed ring whose member ways point in mixed directions is still closed'
   project.relations.push({
     id: 'mixed-ring',
     type: 'boundary',
-    tags: { type: 'boundary', boundary: 'administrative', admin_level: '6' },
+    tags: runtimeOsmTags({ type: 'boundary', boundary: 'administrative', admin_level: '6' }),
     members: [
       { type: 'node', ref: w1.nodes[0], role: 'label' },
       ...[w1, w2, w3, w4, w5].map((way) => ({ type: 'way', ref: way.id, role: 'outer' })),
@@ -94,7 +95,7 @@ test('turn restrictions report duplicate slots, loops and a disconnected via nod
   const other = addFeature(project, 'street', points([20, 20], [30, 30]));
   project.relations.push({
     id: 'bad-turn',
-    tags: { type: 'restriction', restriction: 'no_left_turn' },
+    tags: runtimeOsmTags({ type: 'restriction', restriction: 'no_left_turn' }),
     members: [
       { type: 'way', ref: street.id, role: 'from' },
       { type: 'way', ref: street.id, role: 'from' },
@@ -108,7 +109,7 @@ test('turn restrictions report duplicate slots, loops and a disconnected via nod
 
   project.relations.push({
     id: 'loop-turn',
-    tags: { type: 'restriction' },
+    tags: runtimeOsmTags({ type: 'restriction' }),
     members: [
       { type: 'way', ref: street.id, role: 'from' },
       { type: 'node', ref: street.nodes[0], role: 'via' },
@@ -122,7 +123,7 @@ test('route stop order and stop position are checked against the way members', (
   const { project, street, stop, stopAway } = fixture();
   project.relations.push({
     id: 'route',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [
       { type: 'way', ref: street.id, role: '' },
       { type: 'node', ref: street.nodes.at(-1), role: 'stop' },
@@ -134,7 +135,7 @@ test('route stop order and stop position are checked against the way members', (
 
   project.relations.push({
     id: 'off-route',
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [
       { type: 'way', ref: street.id, role: '' },
       { type: 'node', ref: stop.nodes[0], role: 'stop' },
@@ -149,7 +150,7 @@ test('identical relations are reported as duplicates', () => {
   const { project, street } = fixture();
   const make = (id) => ({
     id,
-    tags: { type: 'route', route: 'bus' },
+    tags: runtimeOsmTags({ type: 'route', route: 'bus' }),
     members: [{ type: 'way', ref: street.id, role: '' }],
   });
   project.relations.push(make('route-a'), make('route-b'));

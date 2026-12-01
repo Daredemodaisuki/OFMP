@@ -1,4 +1,5 @@
 import { createProject, uid, validateProject } from '../editor/model/model.js';
+import { runtimeOsmTags } from '../editor/entities/tag-keys.js';
 import { osmCategoryFor } from '../editor/model/osm-tags.js';
 import { parseOsmXml } from './format/xml-reader.js';
 
@@ -172,7 +173,7 @@ export function projectFromOsmDataset(dataset, { name = 'OSM 导入' } = {}) {
       id: relationIds.get(relation.id),
       type: tags.type,
       ...(tags.name ? { name: tags.name } : {}),
-      tags,
+      tags: runtimeOsmTags(tags),
       members,
       ...(Object.keys(extensions).length ? { extensions } : {}),
       oid: relation.id,

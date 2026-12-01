@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 
 const { createProject } = await import('../../src/editor/model/model.js');
+const { osmTagObject } = await import('../../src/editor/entities/tag-keys.js');
 const { parseProjectText } = await import('../../src/editor/import/project.js');
 const { importMap } = await import('../../src/planet/transfer.js');
 const { serializeProject } = await import('../../src/editor/model/layered-schema.js');
@@ -61,7 +62,7 @@ test('import migrates a legacy flat file without a separate pre-migration step',
   const byId = new Map(source.features.map((feature) => [feature.id, feature]));
   assert.equal(byId.get('f-street').category, 'street');
   assert.equal(byId.get('f-house').category, 'house');
-  assert.equal(byId.get('f-street').tags.oneway, 'yes');
+  assert.equal(osmTagObject(byId.get('f-street').tags).oneway, 'yes');
 });
 
 test('import accepts legacy features that omit level and name', () => {
@@ -89,7 +90,7 @@ test('imported legacy objects merge into an empty project and still serialize', 
   const categories = target.features.map((feature) => feature.category).sort();
   assert.deepEqual(categories, ['house', 'street']);
   const merged = target.features.find((feature) => feature.category === 'street');
-  assert.equal(merged.tags.oneway, 'yes');
+  assert.equal(osmTagObject(merged.tags).oneway, 'yes');
 
   const data = JSON.parse(serializeProject(target));
   assert.ok(Object.keys(data.entities.osm.ways).length >= 2);

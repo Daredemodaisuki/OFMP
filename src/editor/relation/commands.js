@@ -13,6 +13,7 @@ import {
   osmTagObject,
   replaceOsmTags,
   replaceDomainValues,
+  runtimeOsmTags,
 } from '../entities/tag-keys.js';
 
 const uid = () => crypto.randomUUID();
@@ -57,7 +58,7 @@ export function createRelation(project, { id = uid(), tags = {}, members = [], n
   }
   const relation = {
     id,
-    ...(tags && Object.keys(tags).length ? { tags: { ...tags } } : {}),
+    ...(tags && Object.keys(tags).length ? { tags: replaceOsmTags({}, tags) } : {}),
     ...(name ? { name } : {}),
     members: normalized,
     ...(extensions ? { extensions: structuredClone(extensions) } : {}),
@@ -378,6 +379,7 @@ export function pasteRelations(
     const next = { ...structuredClone(relation), id: relationIds.get(relation.id) };
     delete next.oid;
     delete next.osm;
+    if (next.tags) next.tags = runtimeOsmTags(next.tags);
     if (Array.isArray(relation.members)) next.members = relation.members.map(remapMember).filter(Boolean);
     if (relation.a !== undefined) next.a = featureIds.get(relation.a);
     if (relation.b !== undefined) next.b = featureIds.get(relation.b);

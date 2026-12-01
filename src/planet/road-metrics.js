@@ -94,7 +94,18 @@ export function roadMetricsForSave(project, originalById) {
     authored = true;
     return portable;
   });
-  return authored ? { ...project, features, extensions: { ...project.extensions, planetRoadMetricsAuthored: true } } : project;
+  if (!authored) return project;
+  const result = { ...project, features, extensions: { ...project.extensions, planetRoadMetricsAuthored: true } };
+  // Spreading loses the hidden runtime marker, but the feature handles still
+  // carry runtime-shaped tags. Keep the marker so the save boundary does not
+  // treat them as file-shaped records.
+  if (Object.hasOwn(project, '__runtimeLayered'))
+    Object.defineProperty(result, '__runtimeLayered', {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  return result;
 }
 
 export function materializeWorkspaceRoadMetrics(project) {

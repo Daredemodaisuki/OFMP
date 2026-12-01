@@ -9,6 +9,7 @@ import { deleteRelation, removeMembers } from '../../src/editor/relation/command
 import { copyObjects, pasteObjects } from '../../src/editor/geometry/object-edit.js';
 import { relationTypeOf } from '../../src/editor/model/relation-catalog.js';
 import { areaContains, areaRings } from '../../src/editor/geometry/area-rings.js';
+import { osmTagObject, runtimeOsmTags } from '../../src/editor/entities/tag-keys.js';
 import {
   appendInnerWay,
   appendRingWay,
@@ -114,14 +115,14 @@ test('area tags move to the relation while linear tags stay on the ways', () => 
   const project = createProject();
   const outer = closed(project, 'water', square(0, 0, 20));
   const inner = closed(project, 'water', square(5, 5, 10));
-  outer.tags = { natural: 'water', source: 'survey', name: '西湖' };
-  inner.tags = { natural: 'water' };
+  outer.tags = runtimeOsmTags({ natural: 'water', source: 'survey', name: '西湖' });
+  inner.tags = runtimeOsmTags({ natural: 'water' });
   const relation = createMultipolygon(project, [outer.id, inner.id]);
-  assert.equal(relation.tags.natural, 'water');
-  assert.equal(relation.tags.name, '西湖');
-  assert.equal(relation.tags.type, 'multipolygon');
-  assert.deepEqual(outer.tags, { source: 'survey' });
-  assert.equal(inner.tags, undefined);
+  assert.equal(osmTagObject(relation.tags).natural, 'water');
+  assert.equal(osmTagObject(relation.tags).name, '西湖');
+  assert.equal(osmTagObject(relation.tags).type, 'multipolygon');
+  assert.deepEqual(osmTagObject(outer.tags), { source: 'survey' });
+  assert.deepEqual(osmTagObject(inner.tags), {});
 });
 
 test('updateMultipolygon adds a new inner way and recomputes roles', () => {
@@ -211,7 +212,9 @@ test('legacy-hole migration is idempotent and leaves no-hole polygons alone', ()
   lake.holes = [hole];
 
   assert.equal(migrateLegacyMultipolygonHoles(project), 1);
-  const relation = project.relations.find((item) => item.tags?.type === 'multipolygon');
+  const relation = project.relations.find(
+    (item) => osmTagObject(item.tags).type === 'multipolygon',
+  );
   assert.ok(relation);
   assert.equal(relation.category, 'water');
   assert.equal(lake.category, 'relation_part');
@@ -360,7 +363,7 @@ test('a referenced single-outer relation is not collapsed', () => {
   project.relations.push({
     id: 'parent',
     type: 'multipolygon',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     members: [{ type: 'relation', ref: relation.id, role: 'outer' }],
   });
   removeMembers(project, relation.id, [`way:${inner.id}`]);
@@ -392,7 +395,7 @@ test('copying a composite area copies every member and only its own relation', (
   project.relations.push({
     id: 'parent',
     type: 'multipolygon',
-    tags: { type: 'multipolygon' },
+    tags: runtimeOsmTags({ type: 'multipolygon' }),
     members: [{ type: 'way', ref: lake.id, role: 'outer' }],
   });
   const clip = copyObjects(project, [lake.id]);
@@ -434,7 +437,7 @@ test('copied semantic members keep their layer and attributes', () => {
   assert.ok(copy, 'the semantic member is copied');
   assert.equal(copy.name, '环路');
   assert.equal(copy.properties.foo, 'bar');
-  assert.equal(copy.tags.barrier, 'fence');
+  assert.equal(osmTagObject(copy.tags).barrier, 'fence');
   const pasted = project.relations.find((item) => item.id !== relation.id);
   assert.ok(pasted.members.some((member) => member.ref === copy.id));
 });

@@ -16,6 +16,9 @@ const { createRoadAssembly, detachRoadAssembly } = await import(
 );
 const { setProperty } = await import('../../src/editor/model/properties.js');
 const { transferObjects } = await import('../../src/editor/geometry/object-edit.js');
+const { osmTagObject, rawOsmTags, runtimeOsmTags } = await import(
+  '../../src/editor/entities/tag-keys.js'
+);
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
@@ -110,7 +113,7 @@ test('layered file rehydrates into a flat runtime project and keeps editable dat
 
   const restoredRoad = restored.features.find((feature) => feature.id === road.id);
   assert.equal(restoredRoad.name, '梧桐路');
-  assert.deepEqual(restoredRoad.tags, { highway: 'residential', name: '梧桐路' });
+  assert.deepEqual(rawOsmTags(restoredRoad.tags), { highway: 'residential', name: '梧桐路' });
   assert.ok(restoredRoad.style);
   assert.ok(restoredRoad.styleRanges);
 
@@ -123,7 +126,7 @@ test('layered file rehydrates into a flat runtime project and keeps editable dat
 
   const relation = restored.relations.find((item) => item.id === 'legacy-admin');
   assert.equal(relation.type, 'boundary');
-  assert.equal(relation.tags.boundary, 'administrative');
+  assert.equal(rawOsmTags(relation.tags).boundary, 'administrative');
   assert.equal(relation.extensions.administrative.placeId, label.id);
   assert.equal(relation.a, undefined);
   assert.equal(relation.b, undefined);
@@ -182,7 +185,7 @@ test('a point feature is persisted as one tagged OSM node', () => {
   const restored = validateProject(data);
   const restoredPoi = restored.features.find((feature) => feature.id === poi.id);
   assert.equal(restoredPoi.name, '咖啡馆');
-  assert.equal(restoredPoi.tags.note, 'first');
+  assert.equal(rawOsmTags(restoredPoi.tags).note, 'first');
   assert.equal(restoredPoi.category, 'cafe');
 });
 
@@ -257,7 +260,10 @@ test('legacy polygon holes save as a canonical multipolygon with relation domain
 
   const restored = validateProject(data);
   assert.equal(restored.features.some((feature) => feature.holes?.length), false);
-  assert.equal(restored.relations.filter((item) => item.tags?.type === 'multipolygon').length, 1);
+  assert.equal(
+    restored.relations.filter((item) => osmTagObject(item.tags).type === 'multipolygon').length,
+    1,
+  );
 });
 
 test('text exportPolicy is written from the feature instead of being forced', () => {
@@ -307,7 +313,11 @@ test('a newer schema or data model version is rejected instead of downgraded', (
 
 test('relations without legacy a/b do not gain undefined keys', () => {
   const project = createProject();
-  project.relations.push({ id: 'route-1', type: 'route', tags: { type: 'route' } });
+  project.relations.push({
+    id: 'route-1',
+    type: 'route',
+    tags: runtimeOsmTags({ type: 'route' }),
+  });
 
   const restored = fromLayeredProject(JSON.parse(serializeProject(project)));
   const relation = restored.relations.find((item) => item.id === 'route-1');
@@ -421,7 +431,7 @@ test('legacy flat files with stale layer properties keep the saved layer', () =>
   const opened = validateProject(legacy);
   const feature = opened.features.find((item) => item.id === 'f1');
   assert.equal(feature.category, 'building');
-  assert.equal(feature.tags.aeroway, undefined);
+  assert.equal(rawOsmTags(feature.tags).aeroway, undefined);
 
   const saved = JSON.parse(serializeProject(opened));
   assert.equal(saved.entities.osm.ways.f1.tags.aeroway, undefined);
