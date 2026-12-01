@@ -10,6 +10,7 @@ import {mergeProjectLayers} from '../editor/model/project-layers.js';
 import {copyEngineering,importEngineering} from '../editor/model/engineering-storage.js';
 import {administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
 import {memberId} from '../editor/model/relation-model.js';
+import {relationTypeOf} from '../editor/model/relation-catalog.js';
 import {cropAffineReference} from './svg-reference-crop.js';
 import { lockNewRailway } from '../editor/model/railway-lock.js';
 import { importScatterCoverage, localScatterCoverage } from './scatter-coverage.js';
@@ -819,6 +820,26 @@ export function cropMap(source, box) {
       ...structuredClone(relation),id:place&&place.id===placeId?relation.id:uid(),members,
       ...(place?{extensions:{...(structuredClone(relation.extensions)||{}),
         administrative:{...(relation.extensions?.administrative||{}),placeId:place.id}}}:{}),
+    });
+  }
+  // Multipolygon area members are real ways on the member layer; cropping must
+  // carry the relation so the extracted area still renders as one polygon.
+  for (const relation of source.relations.filter((r) => relationTypeOf(r) === 'multipolygon')) {
+    const members = [];
+    let complete = true;
+    for (const member of relation.members || []) {
+      if (member.type !== 'way') { complete = false; break; }
+      const parts = derived.get(memberId(member)) || [];
+      if (!parts.length) { complete = false; break; }
+      for (const part of parts) members.push({ ...structuredClone(member), ref: part.id });
+    }
+    if (!complete || !members.length) continue;
+    const outer = members.find((member) => member.role !== 'inner') || members[0];
+    const id = `${outer.ref}:multipolygon`;
+    target.relations.push({
+      ...structuredClone(relation),
+      id: target.relations.some((item) => item.id === id) ? uid() : id,
+      members,
     });
   }
   target.extensions.lineOverlaps = (source.extensions.lineOverlaps || []).flatMap(relation =>

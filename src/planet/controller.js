@@ -30,6 +30,7 @@ import {
 import { planetDialog } from "./setup.js";
 import { importMap, placementBox, selectionBox, cropMap } from "./transfer.js";
 import { validateProject } from "../editor/model/model.js";
+import { serializeProject } from "../editor/model/layered-schema.js";
 import {
   REFERENCE_GROUP,
   referenceLayerKey,
@@ -1612,7 +1613,7 @@ export function installPlanet({
         await update(75, "保存平面项目");
         await save(
           result.name + ".ofmp",
-          JSON.stringify(roadMetricsForSave(result)),
+          serializeProject(roadMetricsForSave(result)),
           "application/json",
         );
         clearOperation();

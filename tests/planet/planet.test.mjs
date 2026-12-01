@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 globalThis.crypto ??= webcrypto;
 import {  addFeature, validateProject } from "../../src/editor/model/model.js";
+import { serializeProject } from '../../src/editor/model/layered-schema.js';
 import { createPlanet } from "../../src/planet/project.js";
 import { EARTH, projectCoordinate, geographicCoordinate, earthLike, planetExtent } from "../../src/planet/coordinates.js";
 import { placementBox, importMap, cropMap, selectionBox } from "../../src/planet/transfer.js";
@@ -20,6 +21,24 @@ import { referencePoint } from '../../src/editor/geometry/reference-transform.js
 import { connectPaths } from '../../src/editor/geometry/connect-paths.js';
 import { recordScatterCoverage, scatterCoverage } from '../../src/editor/scatter/built-up.js';
 import { contains } from '../../src/editor/fill/geometry.js';
+
+test('planet save keeps atlas tags file-shaped and reload restores runtime keys', () => {
+  const planet = createPlanet(), source = createProject();
+  source.extent = { width: 1000, height: 800 };
+  addFeature(source, 'street', [{ x: 0, y: 400 }, { x: 1000, y: 400 }]);
+  importMap(planet, source, placementBox(source, planet.extensions.planet, { longitude: 0, latitude: 0 }));
+  archivePlanetEdits(planet);
+
+  const text = serializeProject(planet);
+  assert.equal(text.includes('"osm:'), false);
+  const saved = JSON.parse(text);
+  const record = Object.values(saved.extensions.planetAtlas.features)[0];
+  assert.equal(record.tags.highway, 'residential');
+
+  const loaded = validateProject(saved);
+  const restored = Object.values(loaded.extensions.planetAtlas.features)[0];
+  assert.equal(restored.tags['osm:highway'], 'residential');
+});
 
 test('facility coverage survives dateline import, overlapping local edits, reset and extraction', () => {
   const globe = createPlanet(), source = createProject(), body = globe.extensions.planet;

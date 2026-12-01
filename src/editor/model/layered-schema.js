@@ -60,6 +60,21 @@ const osmMeta = (value) => {
   const { id, ...rest } = value;
   return hasKeys(rest) ? rest : null;
 };
+// `extensions.planetAtlas.features` is a second entity store that bypasses the
+// feature loop below. Persist its tags in file shape; the live atlas keeps
+// runtime keys, so atlas migrations and label reads continue to use `read()`.
+const fileShapedAtlas = (atlas) => {
+  if (!atlas?.features) return atlas;
+  let changed = false;
+  const features = {};
+  for (const [id, record] of Object.entries(atlas.features)) {
+    if (record?.tags && Object.keys(record.tags).length && isCanonicalOsmTags(record.tags)) {
+      features[id] = { ...record, tags: osmTagObject(record.tags) };
+      changed = true;
+    } else features[id] = record;
+  }
+  return changed ? { ...atlas, features } : atlas;
+};
 const oidOf = (value) => {
   const oid = value?.oid ?? value?.osm?.id;
   return Number.isFinite(oid) ? oid : null;
@@ -352,6 +367,8 @@ export function toLayeredProject(input) {
 
   const { display, stylePolicies, styleTheme, engineeringGuides, ...extensions } =
     project.extensions || {};
+  if (extensions.planetAtlas)
+    extensions.planetAtlas = fileShapedAtlas(extensions.planetAtlas);
 
   return {
     format: 'ofmp',

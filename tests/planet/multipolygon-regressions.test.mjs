@@ -11,7 +11,9 @@ import {
 import { archivePlanetEdits, planetWindow, replacePlanetArea } from '../../src/planet/atlas.js';
 import { projectCoordinate } from '../../src/planet/coordinates.js';
 import { createPlanet } from '../../src/planet/project.js';
-import { importMap, placementBox } from '../../src/planet/transfer.js';
+import { cropMap, importMap, placementBox } from '../../src/planet/transfer.js';
+import { relationTypeOf } from '../../src/editor/model/relation-catalog.js';
+import { planetVectorSVG } from '../../src/planet/vector-preview.js';
 
 globalThis.crypto ??= webcrypto;
 
@@ -72,6 +74,47 @@ test('planet import, window materialization and full-geometry writeback keep a c
   assert.equal(again.features.some((feature) => feature.holes?.length), false);
 });
 
+test('cropMap keeps a multipolygon relation and writes file-shaped tags', () => {
+  const source = canonicalSource();
+  const planet = createPlanet();
+  const box = placementBox(source.project, planet.extensions.planet, { longitude: 20, latitude: 30 });
+  importMap(planet, source.project, box, false, { adopt: false });
+  archivePlanetEdits(planet);
+
+  const window = planetWindow(planet, box);
+  const crop = cropMap(window, box);
+  const relation = crop.relations.find((item) => relationTypeOf(item) === 'multipolygon');
+  assert.ok(relation);
+  assert.deepEqual(
+    new Set(relation.members.map((member) => member.role)),
+    new Set(['outer', 'inner']),
+  );
+  for (const member of relation.members)
+    assert.ok(crop.features.some((feature) => feature.id === member.ref), member.ref);
+
+  const saved = JSON.parse(serializeProject(crop));
+  const savedTags = [
+    ...Object.values(saved.entities.osm.ways || {}).flatMap((way) => Object.keys(way.tags || {})),
+    ...Object.values(saved.entities.osm.relations || {}).flatMap((rel) => Object.keys(rel.tags || {})),
+  ];
+  assert.deepEqual(savedTags.filter((key) => key.startsWith('osm:')), []);
+  assert.equal(JSON.stringify(saved).includes('"osm:osm:'), false);
+});
+
+test('planet overview SVG renders multipolygon relations', () => {
+  const source = canonicalSource();
+  const planet = createPlanet();
+  const box = placementBox(source.project, planet.extensions.planet, { longitude: 20, latitude: 30 });
+  importMap(planet, source.project, box, false, { adopt: false });
+  archivePlanetEdits(planet);
+
+  const window = planetWindow(planet, box);
+  const relation = window.relations.find((item) => relationTypeOf(item) === 'multipolygon');
+  assert.ok(relation);
+  const svg = planetVectorSVG(window, { scale: 0.01, layoutScale: 1, labels: false });
+  assert.ok(svg.includes(`data-relation-id="${relation.id}"`));
+});
+
 test('old planet-atlas holes migrate through history restore once and retain stable ids', () => {
   const legacy = createPlanet();
   const center = projectCoordinate(0, 0, legacy.extensions.planet);
@@ -87,7 +130,7 @@ test('old planet-atlas holes migrate through history restore once and retain sta
   const codec = new HistoryCodec();
   codec.capture(createPlanet());
   const restored = codec.restore(oldSnapshot);
-  const relation = restored.relations.find((item) => item.tags?.type === 'multipolygon');
+  const relation = restored.relations.find((item) => item.type === 'multipolygon');
   assert.ok(relation);
   assert.equal(relation.id, `${outer.id}:multipolygon`);
   assert.equal(relation.category, 'water');

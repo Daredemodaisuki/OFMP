@@ -7,6 +7,7 @@ const { createProject, addFeature } = await import('../../src/editor/model/model
 const { osmViewOf } = await import('../../src/editor/model/properties.js');
 const { toLayeredProject } = await import('../../src/editor/model/layered-schema.js');
 const { cloneFeature } = await import('../../src/editor/runtime/feature-adapter.js');
+const { runtimeProject } = await import('../../src/editor/runtime/runtime-project.js');
 const { osmTagObject, runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
@@ -78,4 +79,33 @@ test('layered serialization never writes runtime prefixes', () => {
 
   assert.deepEqual(tags, { highway: 'residential', name: '序列化' });
   assert.equal(hasRuntimePrefix(tags), false);
+});
+
+test('planet atlas tags cross the save boundary in file shape and load back runtime-shaped', () => {
+  const project = createProject();
+  const source = { highway: 'residential', name: '星球道路' };
+  project.extensions.planetAtlas = {
+    features: {
+      w1: {
+        id: 'w1',
+        category: 'street',
+        geometry: 'line',
+        nodes: ['n1', 'n2'],
+        tags: runtimeOsmTags(source),
+      },
+    },
+  };
+
+  const layered = toLayeredProject(project);
+  const saved = layered.extensions.planetAtlas.features.w1;
+  assert.deepEqual(saved.tags, source);
+  assert.equal(hasRuntimePrefix(saved.tags), false);
+  assert.deepEqual(
+    project.extensions.planetAtlas.features.w1.tags,
+    runtimeOsmTags(source),
+    'saving must not mutate the live atlas',
+  );
+
+  const runtime = runtimeProject(layered);
+  assert.deepEqual(runtime.extensions.planetAtlas.features.w1.tags, runtimeOsmTags(source));
 });

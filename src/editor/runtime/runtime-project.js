@@ -1,5 +1,5 @@
 import { materializeFeatures, replaceFeatures } from './feature-adapter.js';
-import { osmTagObject, runtimeOsmTags } from '../entities/tag-keys.js';
+import { isCanonicalOsmTags, osmTagObject, runtimeOsmTags } from '../entities/tag-keys.js';
 
 const clone = (value) => (value === undefined ? undefined : structuredClone(value));
 const hasKeys = (value) => value && Object.keys(value).length > 0;
@@ -24,6 +24,11 @@ function canonicalizeRuntimeTags(data) {
   for (const relation of Object.values(data.entities?.osm?.relations || {})) canonicalizeTags(relation);
   for (const meta of Object.values(data.domain?.osmMeta || {})) canonicalizeTags(meta);
   for (const meta of Object.values(data.domain?.ofmpMeta || {})) canonicalizeTags(meta);
+  // The planet atlas is a second entity store outside `entities`/`domain`.
+  // Keep it runtime-shaped in memory; the writer strips it back to file shape.
+  for (const record of Object.values(data.extensions?.planetAtlas?.features || {}))
+    if (record?.tags && !isCanonicalOsmTags(record.tags))
+      record.tags = runtimeOsmTags(record.tags);
 }
 
 function relationRecords(data) {
