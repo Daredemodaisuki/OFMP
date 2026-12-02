@@ -11,7 +11,8 @@ import {
   relationTypeOf,
 } from '../model/relation-catalog.js';
 import { memberId, relationMembers } from '../model/relation-model.js';
-import { esc } from './render.js';
+import { applyTextureVisibility } from '../model/style-resolver.js';
+import { esc, fillPatternDefinition } from './render.js';
 
 const RELATION_GROUP = '关系';
 // Multipolygon members paint through the relation, not as their own features.
@@ -178,10 +179,13 @@ export function relationGeometry(project, relation, { revision = null } = {}) {
  */
 function relationRenderFields(project, relation) {
   const stored = project?.render?.entities?.[osmRef('relation', relation.id)] || {};
+  // The live relation is authoritative; the stored entry is the load-time
+  // fallback. Keeping the old order made a cleared live style invisible because
+  // the stale stored copy still won.
   return {
-    style: { ...(relation?.style || {}), ...(stored.style || {}) },
-    styleRanges: stored.styleRanges ?? relation?.styleRanges ?? [],
-    display: { ...(relation?.display || {}), ...(stored.display || {}) },
+    style: { ...(stored.style || {}), ...(relation?.style || {}) },
+    styleRanges: relation?.styleRanges ?? stored.styleRanges ?? [],
+    display: { ...(stored.display || {}), ...(relation?.display || {}) },
   };
 }
 
@@ -310,6 +314,47 @@ function restrictionMarkup(geometry, common, color, scale, selected) {
     `<path d="M${x - radius * 0.45} ${y - radius * 0.45}L${x + radius * 0.45} ${y + radius * 0.45}M${x + radius * 0.45} ${y - radius * 0.45}L${x - radius * 0.45} ${y + radius * 0.45}" stroke="${esc(color)}" stroke-width="${1.8 / scale}" stroke-linecap="round"/>`;
 }
 
+const opacityValue = (value, fallback = 1) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? clampOpacity(number) : fallback;
+};
+
+/** Full layer appearance of the polygon layer a composite face belongs to. */
+function areaStyleFor(project, areaCategory, relation, zoom) {
+  const ranges = project?.extensions?.display?.styleRanges?.[areaCategory] || [];
+  return applyTextureVisibility({
+    ...(project?.styles?.[areaCategory] || {}),
+    ...styleRangesAt(ranges, zoom),
+    ...relationRenderFields(project, relation).style,
+  }, zoom);
+}
+
+/**
+ * Composite faces paint with the same area appearance as ordinary polygons:
+ * the layer fill (including its texture), the layer opacity and the optional
+ * area outline. Selection is an extra outline instead of a changed base fill.
+ */
+function areaFillMarkup(relation, style, path, scale, selected, fallbackColor) {
+  const color = style.color || fallbackColor;
+  const patternId = `relation-fill-${String(relation.id).replace(/[^\w-]/g, '')}`;
+  let definition = '';
+  let fill = esc(color);
+  if (style.fillPattern) {
+    const pattern = fillPatternDefinition(style, patternId, color, scale);
+    if (pattern) {
+      definition = `<defs>${pattern}</defs>`;
+      fill = `url(#${patternId})`;
+    }
+  }
+  let body = `${definition}<path d="${path}" fill="${fill}" opacity="${opacityValue(style.opacity)}" fill-rule="evenodd"/>`;
+  const strokeWidth = Number(style.areaStrokeWidthPx);
+  if (strokeWidth > 0)
+    body += `<path d="${path}" fill="none" stroke="${esc(style.edgeColor || '#baa99b')}" stroke-width="${strokeWidth / scale}" opacity="${opacityValue(style.areaStrokeOpacity)}" fill-rule="evenodd"/>`;
+  if (selected)
+    body += `<path d="${path}" fill="none" stroke="#e8590c" stroke-width="${Math.max(2, 3 / scale)}" fill-rule="evenodd"/>`;
+  return body;
+}
+
 /** SVG overlay markup for one relation. Coordinates use project metres. */
 export function relationMarkup(
   project,
@@ -336,13 +381,16 @@ export function relationMarkup(
       ...geometry.rings.flatMap((ring) => ring.holes.map((hole) => ringPath(project, hole))),
     ].join('');
     // OSM 常把 natural/landuse 等面积标签放在 multipolygon 关系上。命中内置
-    // 面图层时按该图层的填充色绘制，否则保持关系默认淡色覆盖。
+    // 面图层时按该图层的完整外观绘制，否则保持关系默认淡色覆盖。
     const areaCategory = relationAreaCategory(relation);
-    const authored = relationRenderFields(project, relation).style.color;
-    const areaColor = !authored && areaCategory ? project?.styles?.[areaCategory]?.color : null;
-    const fill = selected || !areaColor ? color : areaColor;
-    if (path)
-      body = `<path d="${path}" fill="${esc(fill)}" fill-opacity="${selected ? 0.28 : areaColor ? 0.55 : 0.16}" fill-rule="evenodd" stroke="${esc(fill)}" stroke-width="${width}" stroke-linejoin="round"/>`;
+    if (path) {
+      if (areaCategory) {
+        const areaStyle = areaStyleFor(project, areaCategory, relation, zoom);
+        body = areaFillMarkup(relation, areaStyle, path, scale, selected, color);
+      } else {
+        body = `<path d="${path}" fill="${esc(color)}" fill-opacity="${selected ? 0.28 : 0.16}" fill-rule="evenodd" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round"/>`;
+      }
+    }
     for (const chain of geometry.open) body += pathMarkup(project, { paths: [{ nodes: chain }], points: [] }, common, color, scale, selected);
   } else if (geometry.kind === 'restriction') {
     body = restrictionMarkup(geometry, common, color, scale, selected);

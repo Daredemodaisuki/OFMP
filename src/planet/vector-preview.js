@@ -1,4 +1,5 @@
 import { drawing } from "../editor/render/render.js";
+import { osmZoom } from "../editor/state/settings.js";
 import { relationLayerMarkup } from "../editor/render/relation.js";
 
 export function circleClipPath(circle, box, width, height) {
@@ -121,7 +122,7 @@ export function planetVectorSVG(project, options = {}) {
       )}"`,
   ) + relationLayerMarkup(project, {
     scale: options.layoutScale ?? scale,
-    zoom: options.layoutScale ?? scale,
+    zoom: osmZoom(options.layoutScale ?? scale),
     revision: drawingOptions.revision ?? null,
   });
   // Clip in bounded output coordinates. A world-sized SVG clipping surface

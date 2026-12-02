@@ -64,6 +64,26 @@ test("history reports missing immutable assets instead of returning damaged proj
   );
 });
 
+test("history asset ids are scoped to one project so snapshots never cross-reference", () => {
+  const c = new HistoryCodec();
+  const first = createProject();
+  first.name = "甲";
+  const firstData = c.capture(first);
+  const firstIds = new Set(c.assetIds());
+  assert.ok(firstIds.size > 0);
+
+  const second = createProject();
+  second.name = "乙";
+  const secondData = c.capture(second);
+  const newIds = c.assetIds().filter((id) => !firstIds.has(id));
+  assert.ok(newIds.length > 0, "second project interns its own assets");
+  const referenced = [...secondData.matchAll(/"__ofmp_(?:asset|config)":"([^"]+)"/g)]
+    .map((match) => match[1]);
+  assert.ok(referenced.length > 0);
+  assert.ok(referenced.every((id) => newIds.includes(id)), "no reused ids from the other project");
+  assert.notEqual(secondData, firstData);
+});
+
 test("history capture uses native serialization without a callback on every scalar, including escaped long strings", () => {
   const p = createProject(),
     c = new HistoryCodec(),

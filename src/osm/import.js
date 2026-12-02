@@ -73,6 +73,22 @@ export function projectFromOsmDataset(dataset, { name = 'OSM 导入' } = {}) {
   project.name = name;
   project.extent = { width, height };
   project.coordinateSystem = { type: 'local', unit: 'm' };
+  // The canvas-to-geography mapping is defined by the imported bbox. Persisting
+  // it lets a later export return to the source coordinates instead of asking
+  // the user to type them again (and silently exporting a wrong location if
+  // they forget).
+  project.extensions.osmSource = {
+    bbox: {
+      minlon: bounds.minlon,
+      minlat: bounds.minlat,
+      maxlon: bounds.maxlon,
+      maxlat: bounds.maxlat,
+    },
+    centerLat: lat,
+    metersPerLon,
+    metersPerLat: METERS_PER_DEGREE_LAT,
+    extent: { width, height },
+  };
 
   const nodes = {};
   const nodeIds = new Map();

@@ -45,6 +45,10 @@ const centroid = (points) => ({
 export function assemblyMarkup(project, feature, { scale = 1, zoom = null } = {}) {
   const kind = nativeAssemblyKind(feature);
   if (!kind || kind === 'buildingGroup') return '';
+  // A road assembly's controlling axis is the source feature itself, so the
+  // generic selection outline already marks the same centerline. Drawing the
+  // axis overlay too produced two staggered dashed lines on one path.
+  if (kind === 'roadAssembly') return '';
   const hidden = new Set(project?.extensions?.layers?.hidden || []);
   const group = category(feature.category)?.group;
   if (hidden.has(feature.category) || (group && hidden.has(`group:${group}`))) return '';

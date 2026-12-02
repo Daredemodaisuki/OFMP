@@ -18,6 +18,7 @@ const {
   stitchChains,
 } = await import('../../src/editor/render/relation.js');
 const { runtimeOsmTags } = await import('../../src/editor/entities/tag-keys.js');
+const { memberWaySelectionMarkup } = await import('../../src/editor/render/geometry-preview.js');
 
 function putNodes(project, entries) {
   for (const [id, x, y] of entries) project.nodes[id] = { x, y };
@@ -99,7 +100,34 @@ test('multipolygon geometry stitches outer ways and assigns the inner hole', () 
   const markup = relationMarkup(project, relation, { scale: 1, selected: true });
   assert.match(markup, /data-relation-id="mp"/);
   assert.match(markup, /fill-rule="evenodd"/);
-  assert.equal((markup.match(/M/g) || []).length, 2, 'outer ring plus one hole subpath');
+  const fillPath = markup.match(/<path d="([^"]+)" fill="#/)[1];
+  assert.equal((fillPath.match(/M/g) || []).length, 2, 'outer ring plus one hole subpath');
+});
+
+test('selected multipolygon member chains stitch into one closed outline', () => {
+  const project = createProject();
+  putNodes(project, [['n1', 0, 0], ['n2', 10, 0], ['n3', 10, 10], ['n4', 0, 10]]);
+  const markup = memberWaySelectionMarkup(
+    project,
+    [{ nodes: ['n1', 'n2', 'n3'] }, { nodes: ['n3', 'n4', 'n1'] }],
+    new Set(),
+    1,
+  );
+  assert.equal((markup.match(/<path /g) || []).length, 1);
+  assert.match(markup, /Z"/);
+  assert.equal((markup.match(/data-node=/g) || []).length, 4);
+});
+
+test('implicitly closed member ways keep their closing edge in the selection outline', () => {
+  const project = createProject();
+  putNodes(project, [['n1', 0, 0], ['n2', 10, 0], ['n3', 10, 10], ['n4', 0, 10]]);
+  const markup = memberWaySelectionMarkup(
+    project,
+    [{ geometry: 'line', nodes: ['n1', 'n2', 'n3', 'n4'], extensions: { ring: true } }],
+    new Set(),
+    1,
+  );
+  assert.match(markup, /L0,0Z"/);
 });
 
 test('multipolygon relations take their area style from relation tags', () => {
@@ -107,12 +135,29 @@ test('multipolygon relations take their area style from relation tags', () => {
   assert.equal(relationAreaCategory(relation), 'water');
   const markup = relationMarkup(project, relation, { scale: 1 });
   assert.match(markup, new RegExp(`fill="${project.styles.water.color}"`));
-  assert.match(markup, /fill-opacity="0.55"/);
+  // Composite faces use the same layer opacity as simple polygons.
+  assert.match(markup, /opacity="1"/);
+  assert.doesNotMatch(markup, /fill-opacity="0\.55"/);
 
   relation.tags = runtimeOsmTags({ type: 'multipolygon', natural: 'wood' });
   assert.equal(relationAreaCategory(relation), 'wood');
   const wood = relationMarkup(project, relation, { scale: 1 });
   assert.match(wood, new RegExp(`fill="${project.styles.wood.color}"`));
+});
+
+test('multipolygon fills reuse the area layer texture and opacity', () => {
+  const { project, relation } = multipolygonFixture();
+  project.styles.water = {
+    ...project.styles.water,
+    opacity: 0.4,
+    fillPattern: { type: 'dots', size: 6, color: '#123456', minZoom: 13 },
+  };
+  // `zoom` is an OSM zoom level, the same unit as style ranges and textures.
+  const markup = relationMarkup(project, relation, { scale: 2, zoom: 18 });
+  assert.match(markup, /<defs><pattern id="relation-fill-mp"/);
+  assert.match(markup, /fill="url\(#relation-fill-mp\)"/);
+  assert.match(markup, /opacity="0.4"/);
+  assert.doesNotMatch(relationMarkup(project, relation, { scale: 2, zoom: 12 }), /<pattern/);
 });
 
 test('multipolygon relations without area tags keep the relation colour', () => {
@@ -243,7 +288,9 @@ test('layer markup draws every relation in project order', () => {
   const { project } = multipolygonFixture();
   const markup = relationLayerMarkup(project, { scale: 1, selectedIds: ['mp'] });
   assert.match(markup, /data-relation-id="mp"/);
-  assert.match(markup, /fill-opacity="0.28"/);
+  // Selection is an overlay; the base fill keeps the layer appearance.
+  assert.match(markup, /stroke="#e8590c"/);
+  assert.doesNotMatch(markup, /fill-opacity="0\.28"/);
   assert.equal(relationLayerMarkup(createProject()), '');
 });
 

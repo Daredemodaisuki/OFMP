@@ -103,6 +103,23 @@ export class HistoryCodec {
     this.parsedChains = new Map();
     this.parsedChainBytes = 0;
     this.recentCaptures = [];
+    this.projectScope = null;
+  }
+
+  /**
+   * Asset ids belong to one project's history folder. Reusing an id interned by
+   * another project wrote snapshots that reference assets only present there.
+   * Keeping assets/sent lets the previous workspace's undo states still expand.
+   */
+  beginProject(projectId) {
+    if (!projectId || this.projectScope === projectId) return;
+    this.projectScope = projectId;
+    this.byValue = new Map();
+    this.byDigest = new Map();
+    this.styleBaselines = new WeakMap();
+    this.lastCapture = null;
+    this.recentCaptures.length = 0;
+    this.recentNodeTransition = null;
   }
 
   intern(value) {
@@ -177,6 +194,7 @@ export class HistoryCodec {
   }
 
   capture(project, {pointOnly=false,appendOnly=false,styleFeatureIds=null,nodeIds=null,geometryFeatureIds=null,planetReferenceOnly=false}={}) {
+    this.beginProject(project?.id);
     // Restored states must keep the same runtime shape as the live project;
     // otherwise the first undo silently downgrades the editor to flat features.
     this.layered = isRuntimeProject(project);
@@ -374,12 +392,22 @@ export class HistoryCodec {
     return data.replace(
       /\{\s*"(__ofmp_config|__ofmp_asset)"\s*:\s*"([^"\\]+)"\s*\}/g,
       (_, kind, id) => {
-        if (!this.assets.has(id))
-          throw Error(
+        if (!this.assets.has(id)) {
+          const error = Error(
             kind === "__ofmp_config"
               ? "历史记录缺少样式配置"
               : "历史记录缺少素材",
           );
+          console.error('[B3] expand 缺少资产', {
+            kind,
+            id,
+            assets: this.assets.size,
+            recentAssetIds: [...this.assets.keys()].slice(-20),
+            dataLength: data.length,
+            stack: error.stack,
+          });
+          throw error;
+        }
         const value = this.assets.get(id);
         return kind === "__ofmp_config" ? value : JSON.stringify(value);
       },
@@ -710,6 +738,13 @@ export class HistoryCodec {
   }
 
   import(assets) {
+    const incoming = Object.keys(assets || {});
+    if (incoming.length)
+      console.info('[B3] HistoryCodec.import', {
+        count: incoming.length,
+        assets: this.assets.size,
+        ids: incoming.slice(-20),
+      });
     for (const [id, value] of Object.entries(assets || {})) {
       this.assets.set(id, value);
       this.byValue.set(value, id);
@@ -794,6 +829,11 @@ export class HistoryCodec {
   }
 
   reset() {
+    console.info('[B3] HistoryCodec.reset', {
+      assets: this.assets.size,
+      recentAssetIds: [...this.assets.keys()].slice(-20),
+      stack: new Error('B3 HistoryCodec.reset').stack,
+    });
     this.compactGeneration++;
     this.compactWorker?.terminate();this.compactWorker=null;
     this.compactPendingFinish?.();this.compactPendingFinish=null;
@@ -818,6 +858,7 @@ export class HistoryCodec {
     this.chains = new WeakMap();
     this.parsedChains.clear();
     this.parsedChainBytes = 0;
+    this.projectScope = null;
   }
 
   stats() {

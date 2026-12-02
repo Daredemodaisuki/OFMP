@@ -149,7 +149,7 @@ import {
   waterSurfaceInRegion,
   waterSurfaceLayout,
 } from './editor/geometry/water-surfaces.js';
-import { selectionMarkup, sourceSelectionMarkup, geometryPreviewMarkup } from './editor/render/geometry-preview.js';
+import { selectionMarkup, sourceSelectionMarkup, memberWaySelectionMarkup, geometryPreviewMarkup } from './editor/render/geometry-preview.js';
 import { holePreview } from './editor/geometry/area-operations.js';
 import { operationHint, shortcutLabel } from './editor/ui/operation-hints.js';
 import { INTERFACE_COMPONENTS, applyInterfaceSettings } from './editor/state/interface-components.js';
@@ -852,9 +852,20 @@ async function readHistoryData(state) {
   const owner = project;
   const prior = pendingHistoryReads.get(key);
   if (prior?.owner === owner) return prior.work;
+  console.info('[B3] readHistoryData start', {
+    key,
+    owner: owner.id,
+    project: project.id,
+    knownAssets: historyCodec.assetIds().length,
+  });
   const work = window.desktop.readHistoryState(owner.id, state, historyCodec.assetIds()).then(loaded => {
     if (project !== owner) return null;
     if (loaded.assets) historyCodec.import(loaded.assets);
+    console.info('[B3] readHistoryData loaded', {
+      key,
+      owner: owner.id,
+      assets: Object.keys(loaded.assets || {}).length,
+    });
     retainHistory(state, loaded.data);
     return loaded.data;
   });
@@ -2006,11 +2017,17 @@ function updateEditorOverlay(markup) {
   overlay.cachedMarkup = markup;
 }
 function editorSelectionMarkup(renderScale, zoom) {
-  return selectedFeatures().filter(f => visible(f) &&
-    !(railwayUI?.isActive() && railwayUI.mode() === 'platform' && f.extensions?.railwayPlatform)).map(f =>
+  const features = selectedFeatures().filter(f => visible(f) &&
+    !(railwayUI?.isActive() && railwayUI.mode() === 'platform' && f.extensions?.railwayPlatform));
+  // Multipolygon members are open chains that share nodes. Highlighting each
+  // chain separately leaves a notch and a dash-phase gap at every joint, so a
+  // complete ring looked broken. Stitch selected members before outlining.
+  const memberWays = features.filter(f => f.category === 'relation_part' && !f.extensions?.svgSource);
+  return features.filter(f => !memberWays.includes(f)).map(f =>
     f.extensions?.svgSource ? sourceSelectionMarkup(project, f, renderScale) :
       selectionMarkup(project, labelEditor?.id === f.id ? { ...f, name: $('mapLabelEditor').value } : f,
-        nodeSet, renderScale, view, zoom, isLabelFeature(f) ? renderedLabelCenter(f) : null)).join('');
+        nodeSet, renderScale, view, zoom, isLabelFeature(f) ? renderedLabelCenter(f) : null)).join('') +
+    (memberWays.length ? memberWaySelectionMarkup(project, memberWays, nodeSet, renderScale, view) : '');
 }
 
 function administrativeSelectionMarkup(ctx) {
@@ -2084,7 +2101,7 @@ registerSelectionHighlight({
         scale: ctx.renderScale,
         selected: true,
         revision: contentRevision,
-        zoom: zoomLevels.layoutScale,
+        zoom: osmZoom(zoomLevels.layoutScale),
       }))
       .join('');
     return markup ? `<g data-selection-highlight="relation" pointer-events="none">${markup}</g>` : '';
@@ -2303,6 +2320,23 @@ function renderEditorOverlays(renderScale) {
       );
     }
   }
+  // Relation faces and assembly axes are cartographic overlays: they must stay
+  // above the ordinary geometry but below selection highlights and node
+  // handles. Pushing them after the selection pass covered half of the
+  // selection stroke and node dots with the face fill.
+  if (!isPlanet(project) || planetUI?.isEditing?.())
+    lines.push(relationLayerMarkup(project, {
+      scale: renderScale,
+      selectedIds: [],
+      skipIds: selectedRelations,
+      revision: contentRevision,
+      zoom: osmZoom(zoomLevels.layoutScale),
+    }));
+  lines.push(assemblyLayerMarkup(project, {
+    scale: renderScale,
+    selectedIds: selected,
+    zoom: zoomLevels.layoutScale,
+  }));
   const labelSelectionZoom=osmZoom(styleLayoutScale(project,renderScale,zoomLevels.layoutScale,revision));
   const highlightFeatures=selectedFeatures();
   if (highlightFeatures.length || selectedRelations.length)
@@ -2456,19 +2490,6 @@ function renderEditorOverlays(renderScale) {
   }
   lines.push(administrativeUI?.overlay()||'');
   lines.push(fillUI?.overlay()||'');
-  if (!isPlanet(project) || planetUI?.isEditing?.())
-    lines.push(relationLayerMarkup(project, {
-      scale: renderScale,
-      selectedIds: [],
-      skipIds: selectedRelations,
-      revision: contentRevision,
-      zoom: zoomLevels.layoutScale,
-    }));
-    lines.push(assemblyLayerMarkup(project, {
-      scale: renderScale,
-      selectedIds: selected,
-      zoom: zoomLevels.layoutScale,
-    }));
   updateEditorOverlay(lines.join(''));
   refreshEngineeringOverlay();
   if (labelEditor && $('mapLabelEditor').value !== labelEditor.initialValue)
@@ -5096,7 +5117,7 @@ map.addEventListener('pointerdown', (e) => {
   if (tool === 'select' && !target) {
     const memberTarget = hitMultipolygonMemberWay(project, q, {
       tolerance: 8 / scale(),
-      zoom: zoomLevels.layoutScale,
+      zoom: osmZoom(zoomLevels.layoutScale),
     });
     if (memberTarget) {
       target = featureById(memberTarget.featureId);
@@ -5107,7 +5128,7 @@ map.addEventListener('pointerdown', (e) => {
     const relationTarget = hitRelation(project, q, {
       tolerance: 8 / scale(),
       revision: contentRevision,
-      zoom: zoomLevels.layoutScale,
+      zoom: osmZoom(zoomLevels.layoutScale),
       types: ['multipolygon'],
     });
     if (relationTarget) {
@@ -6728,7 +6749,17 @@ function stepHistory(redo, preserveEngineering = false) {
       }
       if (!preserveEngineering) engineeringUI?.syncFromProject();
     })
-    .catch((error) => notify('读取历史记录失败：' + error.message));
+    .catch((error) => {
+      console.error('[B3] stepHistory 恢复失败', {
+        project: project?.id,
+        history: history.length,
+        future: future.length,
+        assets: historyCodec.assetIds().length,
+        error: error.message,
+        stack: error.stack,
+      });
+      notify('读取历史记录失败：' + error.message);
+    });
   return historyWork;
 }
 $('undo').onclick = async () => {
@@ -7057,6 +7088,7 @@ const exportDialogController = mapExportDialog(
 function openMapExport(region = null) {
   planetExportRegion = region;
   exportDialogController.open();
+  resetOsmExportBounds();
   updateExportFormatOptions();
   showFloatingDialog($('exportDialog'));
 }
@@ -7184,13 +7216,44 @@ function planetExportOptions() {
   select.addEventListener('change', update);
   update();
 }
-function defaultOsmExportBounds() {
-  // 平面项目没有地理参考：用画布尺寸换算出一个小范围，用户可在对话框里
-  // 直接改成真实经纬度。不要静默把米制坐标当经纬度导出。
-  const lon = 110, lat = 30;
-  const dLat = project.extent.height / 111132;
-  const dLon = project.extent.width / (111320 * Math.max(0.01, Math.cos((lat * Math.PI) / 180)));
-  return { topLeft: { lon, lat }, bottomRight: { lon: lon + dLon, lat: lat - dLat } };
+const OSM_EXPORT_NOTE = 'OSM 导出只写入 OSM 实体；对象样式、智能道路装配体、文字、底图和高程等 OFMP 私有数据不会保存，可能有信息损失。读入时的 oid 会尽量保留。';
+function projectOsmExportBounds() {
+  // Imported OSM projects keep the source bbox. Only that persisted reference
+  // may fill the dialog; an unrelated previous export must never leak in.
+  const source = project.extensions?.osmSource;
+  const bbox = source?.bbox;
+  if (!bbox || ![bbox.minlon, bbox.minlat, bbox.maxlon, bbox.maxlat].every(Number.isFinite))
+    return null;
+  const extent = source.extent;
+  const stale = !extent ||
+    Math.abs(Number(extent.width) - Number(project.extent.width)) > 1e-6 ||
+    Math.abs(Number(extent.height) - Number(project.extent.height)) > 1e-6;
+  return {
+    topLeft: { lon: bbox.minlon, lat: bbox.maxlat },
+    bottomRight: { lon: bbox.maxlon, lat: bbox.minlat },
+    stale,
+  };
+}
+function resetOsmExportBounds() {
+  const bounds = projectOsmExportBounds();
+  const values = bounds
+    ? {
+        exportOsmWest: bounds.topLeft.lon,
+        exportOsmNorth: bounds.topLeft.lat,
+        exportOsmEast: bounds.bottomRight.lon,
+        exportOsmSouth: bounds.bottomRight.lat,
+      }
+    : { exportOsmWest: '', exportOsmNorth: '', exportOsmEast: '', exportOsmSouth: '' };
+  for (const [id, value] of Object.entries(values)) {
+    const input = $(id);
+    if (input) input.value = String(value);
+  }
+  const note = $('exportOsmNote');
+  if (note) {
+    note.textContent = !bounds ? '当前项目没有地理参考，请填写画布左上角和右下角的经纬度；留空无法导出。'
+      : bounds.stale ? '项目画布尺寸已改变，导入时的经纬度参考可能已失效；请确认坐标后再导出。'
+        : OSM_EXPORT_NOTE;
+  }
 }
 $('export').onclick = () => {
   if (isPlanet(project)) planetExportOptions();
@@ -7210,18 +7273,6 @@ function updateExportFormatOptions() {
   $('exportOsmFields').hidden = !osm;
   $('exportOsmNote').hidden = !osm;
   if (osm) {
-    // 平面项目没有地理参考，先给一个按画布尺寸换算的默认范围，用户可以改成真实经纬度。
-    const initial = defaultOsmExportBounds();
-    const defaults = {
-      exportOsmWest: initial.topLeft.lon,
-      exportOsmNorth: initial.topLeft.lat,
-      exportOsmEast: initial.bottomRight.lon,
-      exportOsmSouth: initial.bottomRight.lat,
-    };
-    for (const [id, value] of Object.entries(defaults)) {
-      const input = $(id);
-      if (input && input.value === '') input.value = String(value);
-    }
     $('exportLineColors').hidden = true;
   } else $('exportLineColors').hidden = $('exportMapMode').value !== 'line';
 }
@@ -7256,6 +7307,10 @@ async function exportMap(gallery) {
         (openedProjectFile?.id === documentProject.id ? openedProjectFile.path : ''));
       if (format === 'osm') {
         if (isPlanet(project)) throw Error('星球总览请先进入局部窗口后再导出 OSM');
+        const raw = ['exportOsmWest', 'exportOsmNorth', 'exportOsmEast', 'exportOsmSouth']
+          .map((id) => $(id).value);
+        if (raw.some((value) => String(value).trim() === ''))
+          throw Error('请填写完整的画布经纬度范围');
         const topLeft = { lon: Number($('exportOsmWest').value), lat: Number($('exportOsmNorth').value) };
         const bottomRight = { lon: Number($('exportOsmEast').value), lat: Number($('exportOsmSouth').value) };
         const result = exportOsmXml(project, { topLeft, bottomRight });
@@ -8199,7 +8254,7 @@ function relationContextItems(q) {
   const candidates = relationCandidatesAt(project, q, {
     tolerance: 10 / scale(),
     revision: contentRevision,
-    zoom: zoomLevels.layoutScale,
+    zoom: osmZoom(zoomLevels.layoutScale),
   });
   if (!candidates.length) return [];
   const items = candidates.map(({ relation }) => {
@@ -8522,6 +8577,14 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   viewOnly = p.extensions.layers?.viewOnly || null;
   draft = [];
   continuing = null;
+  console.info('[B3] loadProject 清空历史', {
+    previousProject: project?.id,
+    nextProject: p.id,
+    planet: isPlanet(p),
+    history: history.length,
+    future: future.length,
+    assets: historyCodec.assetIds().length,
+  });
   history = [];
   future = [];
   historyCodec.reset();
@@ -8591,18 +8654,50 @@ function updateCameraScale(renderScale,layoutScale=renderScale){
   }
 }
 async function activateWorkspace(data,viewport){
+  console.info('[B3] activateWorkspace start', {
+    from: project?.id,
+    to: data?.id,
+    planet: isPlanet(data),
+    history: history.length,
+    future: future.length,
+    assets: historyCodec.assetIds().length,
+  });
   await advanced?.flush();
   const state={project,selected,active,activeLabelPlace,drawingCategory,lastEditableCategory,history,future,hidden,locked,view:{...view},dirty,contentRevision,revision,snapshotCache,persistedSnapshot,viewOnly,referenceSelection};
   project=validateProject(data);selected=[];history=[];future=[];hidden=new Set(project.extensions.layers?.hidden||[]);locked=new Set(project.extensions.layers?.locked||[]);viewOnly=project.extensions.layers?.viewOnly||null;
+  historyCodec.beginProject(project.id);
   project.name = state.project.name;
   referenceSelection=null;markNodes(null,[]);draft=[];continuing=null;snapshotCache=persistedSnapshot=null;
   view={...viewport};contentRevision++;invalidateScene();zoomLevels.reset(scale());setTool('select',false,{deferRender:true});
-  await advanced?.hydrate();render();panels();return state;
+  await advanced?.hydrate();render();panels();
+  console.info('[B3] activateWorkspace done', {
+    project: project?.id,
+    planet: isPlanet(project),
+    history: history.length,
+    future: future.length,
+    assets: historyCodec.assetIds().length,
+  });
+  return state;
 }
 async function restoreWorkspace(state){
+  console.info('[B3] restoreWorkspace start', {
+    from: project?.id,
+    to: state?.project?.id,
+    history: history.length,
+    restoredHistory: state?.history?.length,
+    restoredFuture: state?.future?.length,
+    assets: historyCodec.assetIds().length,
+  });
   await advanced?.flush();
   ({project,selected,active,activeLabelPlace,drawingCategory,lastEditableCategory,history,future,hidden,locked,view,dirty,contentRevision,revision,snapshotCache,persistedSnapshot,viewOnly,referenceSelection}=state);
+  historyCodec.beginProject(project.id);
   markNodes(null,[]);draft=[];continuing=null;invalidateScene();zoomLevels.reset(scale());setTool('select',false,{deferRender:true});await advanced?.hydrate();render();panels();
+  console.info('[B3] restoreWorkspace done', {
+    project: project?.id,
+    history: history.length,
+    future: future.length,
+    assets: historyCodec.assetIds().length,
+  });
 }
 function nearestOnLine(f, q) {
   return f ? (f.nodes.length > 4096 ? nodeWindow(project, f).nearestSegment(q) : nearestBoundary(project, f, q)) : null;
@@ -8917,6 +9012,13 @@ async function historyJump(index) {
   const before = project,
     rev = contentRevision;
   try {
+    const target = states[index];
+    console.info('[B3] historyJump 开始恢复', {
+      index,
+      total: states.length,
+      targetKind: target?.__ofmp_history ? 'disk-ref' : 'memory',
+      assets: historyCodec.assetIds().length,
+    });
     const restored = validateProject(await restoreHistoryState(states[index]));
     if (project !== before || contentRevision !== rev || drag || draft.length) return;
     project = restored;
@@ -8927,6 +9029,14 @@ async function historyJump(index) {
     engineeringUI?.syncFromProject();
     changed();
   } catch (error) {
+    console.error('[B3] historyJump 恢复失败', {
+      project: project?.id,
+      index,
+      total: states.length,
+      assets: historyCodec.assetIds().length,
+      error: error.message,
+      stack: error.stack,
+    });
     notify('读取历史记录失败：' + error.message);
   }
 }

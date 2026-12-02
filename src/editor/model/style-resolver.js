@@ -397,7 +397,7 @@ export function resolvedStyle(project, feature, zoom = null) {
   return cachedResolution(project, feature, zoom, 'paint', () =>
     computeResolvedStyle(project, renderFields(project, feature), zoom));
 }
-function applyTextureVisibility(style, zoom) {
+export function applyTextureVisibility(style, zoom) {
   if (!Number.isFinite(zoom)) return style;
   const texture = style.fillPattern;
   if (texture && (zoom < (texture.minZoom ?? 0) || zoom > (texture.maxZoom ?? Infinity)))

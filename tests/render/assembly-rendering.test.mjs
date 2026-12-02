@@ -8,15 +8,14 @@ const { assemblyLayerMarkup, assemblyMarkup } = await import('../../src/editor/r
 
 const points = (...values) => values.map(([x, y]) => ({ x, y }));
 
-test('selected road assemblies draw their controlling axis', () => {
+test('selected road assemblies rely on the selection outline instead of drawing a second axis', () => {
   const project = createProject();
   const road = addFeature(project, 'primary', points([0, 0], [100, 0]), {
     extensions: { smartRoad: { enabled: true, mode: 'divided' } },
   });
   const markup = assemblyMarkup(project, road, { scale: 1 });
-  assert.match(markup, /data-assembly-kind="roadAssembly"/);
-  assert.match(markup, /stroke-dasharray/);
-  assert.match(assemblyLayerMarkup(project, { selectedIds: [road.id] }), new RegExp(`data-assembly-id="${road.id}"`));
+  assert.equal(markup, '');
+  assert.equal(assemblyLayerMarkup(project, { selectedIds: [road.id] }), '');
   assert.equal(assemblyLayerMarkup(project, { selectedIds: [] }), '');
 });
 
@@ -49,14 +48,14 @@ test('platform centres, turnout contacts and scatter axes use their own overlay'
 
 test('hidden layers and zoom limits suppress the assembly overlay', () => {
   const project = createProject();
-  const road = addFeature(project, 'primary', points([0, 0], [100, 0]), {
-    extensions: { smartRoad: { enabled: true, mode: 'divided' } },
+  const platform = addFeature(project, 'street', points([0, 0], [20, 0]), {
+    extensions: { railwayPlatform: { center: [{ x: 2, y: 0 }, { x: 8, y: 0 }] } },
   });
-  project.extensions.layers = { hidden: ['primary'] };
-  assert.equal(assemblyMarkup(project, road, { scale: 1 }), '');
+  project.extensions.layers = { hidden: ['street'] };
+  assert.equal(assemblyMarkup(project, platform, { scale: 1 }), '');
 
   project.extensions.layers = {};
-  road.display = { minZoom: 10, maxZoom: 14 };
-  assert.equal(assemblyMarkup(project, road, { scale: 1, zoom: 8 }), '');
-  assert.match(assemblyMarkup(project, road, { scale: 1, zoom: 12 }), /data-assembly-kind/);
+  platform.display = { minZoom: 10, maxZoom: 14 };
+  assert.equal(assemblyMarkup(project, platform, { scale: 1, zoom: 8 }), '');
+  assert.match(assemblyMarkup(project, platform, { scale: 1, zoom: 12 }), /data-assembly-kind/);
 });

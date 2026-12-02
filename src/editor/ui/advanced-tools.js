@@ -333,6 +333,7 @@ export function installAdvanced(api) {
       id = api.getProject().id,
       start = api.getRevision();
     hydrating = true;
+    console.info('[B3] hydrate 开始', { id, revision: start });
     notes = new Map();
     snapshotRows = [];
     worker?.terminate();
@@ -342,21 +343,41 @@ export function installAdvanced(api) {
     checkRevision = -1;
     try {
       const stored = await window.desktop?.loadHistory?.(id, true);
+      console.info('[B3] hydrate 读取完成', {
+        id,
+        found: !!stored,
+        assets: Object.keys(stored?.assets || {}).length,
+        past: stored?.past?.length ?? 0,
+        future: stored?.future?.length ?? 0,
+        currentLength: typeof stored?.current === 'string' ? stored.current.length : 0,
+      });
       if (own !== token || id !== api.getProject().id) return;
       if (stored) api.importAssets(stored.assets);
-      if (
-        stored &&
-        api.getRevision() === start &&
-        sameProjectState(api.restoreHistoryData(stored.current),api.getProject())
-      ) {
-        api.setHistory(stored.past, stored.future);
-        stored.past.forEach((before, i) => {
-          const meta = stored.notes?.[i];
-          if (meta) notes.set(historyKey(before), { ...meta, after: historyKey(stored.past[i + 1] || stored.current) });
+      if (stored && api.getRevision() === start) {
+        console.info('[B3] hydrate 恢复 current 开始', {
+          id,
+          assets: Object.keys(stored.assets || {}).length,
         });
+        const restoredCurrent = api.restoreHistoryData(stored.current);
+        console.info('[B3] hydrate 恢复 current 完成', { id });
+        if (sameProjectState(restoredCurrent, api.getProject())) {
+          api.setHistory(stored.past, stored.future);
+          stored.past.forEach((before, i) => {
+            const meta = stored.notes?.[i];
+            if (meta) notes.set(historyKey(before), { ...meta, after: historyKey(stored.past[i + 1] || stored.current) });
+          });
+        }
       }
       snapshotRows = (await window.desktop?.listSnapshots?.(id)) || [];
     } catch (error) {
+      console.error('[B3] hydrate 失败', {
+        id,
+        own,
+        token,
+        project: api.getProject()?.id,
+        error: error.message,
+        stack: error.stack,
+      });
       api.notify('读取历史记录失败：' + error.message);
     } finally {
       if (own === token) {

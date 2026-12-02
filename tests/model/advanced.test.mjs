@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createProject, addFeature, validateProject, removeFeature, removeFeatures } from "../../src/editor/model/model.js";
@@ -359,6 +359,99 @@ test('desktop history and named snapshots survive restart with one shared image 
     assert.equal(Object.values(saved.assets).filter(value => value === p.references[0].data).length, 1);
     await reopened.deleteSnapshot(p.id, snapshot.id);
     assert.equal((await reopened.listSnapshots(p.id)).length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test('history asset ids stay scoped to one project across a planet/local restart', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ofmp-history-scope-'));
+  try {
+    const texture = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">' +
+      'x'.repeat(4096) + '</svg>';
+    const projectWithWood = (name) => {
+      const p = createProject();
+      p.name = name;
+      p.relations.push({
+        id: 'wood-relation',
+        type: 'multipolygon',
+        tags: { type: 'multipolygon', natural: 'wood' },
+        members: [],
+        style: {
+          color: '#add19e',
+          fillPattern: { type: 'svg', width: 256, height: 256, svg: texture },
+        },
+      });
+      return p;
+    };
+    const planet = projectWithWood('星球');
+    const local = projectWithWood('局部');
+    local.id = crypto.randomUUID();
+
+    // 会话一：星球只拍了基线快照但没有落盘；局部先持久化并拿到自己的票号。
+    const codec = new HistoryCodec();
+    const planetBaseline = codec.capture(planet);
+    const planetTextureId = [...codec.assets.entries()]
+      .find(([, value]) => value === texture)?.[0];
+    assert.ok(planetTextureId, '历史捕获应把长纹理字符串 intern 成资产');
+    const localBaseline = codec.capture(local);
+    const localTextureId = [...codec.assets.entries()]
+      .filter(([id, value]) => id !== planetTextureId && value === texture)
+      .map(([id]) => id)[0];
+    assert.ok(localTextureId, '局部项目必须得到属于自己历史目录的资产票号');
+    assert.notEqual(localTextureId, planetTextureId, '跨项目不能复用资产票号');
+    const store = createVersions(dir);
+    const localAssets = codec.unsent();
+    await store.saveHistory({
+      id: local.id, current: localBaseline, past: [], future: [], assets: localAssets,
+    });
+    codec.acknowledge(Object.keys(localAssets));
+    // 返回星球后写回局部内容，星球再次 capture，仍使用星球自己的票号空间。
+    planet.name = '星球写回后';
+    const planetReturned = codec.capture(planet);
+    const planetReturnedTextureId = [...codec.assets.entries()]
+      .filter(([id, value]) => value === texture && id !== planetTextureId && id !== localTextureId)
+      .map(([id]) => id)[0];
+    assert.ok(planetReturnedTextureId, '返回星球后重新建立自己的资产票号');
+    const planetAssets = codec.unsent();
+    await store.saveHistory({
+      id: planet.id, current: planetReturned, past: [], future: [], assets: planetAssets,
+    });
+    codec.acknowledge(Object.keys(planetAssets));
+    await store.flush();
+
+    const { referencedAssetIds } = require('../../electron/history-assets.cjs');
+    const localIndex = JSON.parse(await readFile(path.join(dir, local.id, 'assets.json'), 'utf8'));
+    const planetIndex = JSON.parse(await readFile(path.join(dir, planet.id, 'assets.json'), 'utf8'));
+    assert.ok(localIndex[localTextureId], '局部项目应把纹理资产写入自己的仓库');
+    assert.ok(planetIndex[planetReturnedTextureId], '第一次会话后星球仓库应包含自己历史引用的纹理资产');
+    assert.deepEqual(
+      [...referencedAssetIds(planetReturned)].filter((id) => !planetIndex[id]),
+      [],
+      '第一次会话不应把星球历史写成引用缺失资产的状态',
+    );
+
+    // 会话二：新 codec + 新 versions 实例，只加载各自目录的资产。
+    const reopened = createVersions(dir);
+    const planetSaved = await reopened.loadHistory(planet.id, true);
+    const planetReferenced = referencedAssetIds(planetSaved.current);
+    assert.ok(planetSaved.assets[planetReturnedTextureId], '第二次会话应加载星球自己的纹理资产');
+    assert.deepEqual(
+      [...planetReferenced].filter((id) => !(id in planetSaved.assets)),
+      [],
+      '第二次会话星球历史引用资产数应与实际加载数一致',
+    );
+    const restored = new HistoryCodec();
+    restored.import(planetSaved.assets);
+    assert.doesNotThrow(() => restored.restore(planetSaved.current));
+
+    const localSaved = await reopened.loadHistory(local.id, true);
+    const localReferenced = referencedAssetIds(localSaved.current);
+    assert.ok(localSaved.assets[localTextureId], '第二次会话应加载局部项目自己的纹理资产');
+    assert.deepEqual(
+      [...localReferenced].filter((id) => !(id in localSaved.assets)),
+      [],
+      '第二次会话局部历史引用资产数应与实际加载数一致',
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

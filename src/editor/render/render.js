@@ -128,7 +128,7 @@ function patternBody(value, color) {
     .replace(/currentColor/gi, color);
   return body;
 }
-function fillPatternDefinition(style, id, color, scale=1) {
+export function fillPatternDefinition(style, id, color, scale=1) {
   const value = style?.fillPattern;
   if (!value) return null;
   const p = typeof value === 'string' ? { type: 'svg', svg: value } : value;

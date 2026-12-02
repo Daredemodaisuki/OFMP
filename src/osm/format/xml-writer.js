@@ -34,6 +34,19 @@ const tagMarkup = (tags, indent = '    ') =>
  * y 轴向下，因此底部纬度可以小于顶部纬度。
  */
 export function canvasGeoBounds(project, { topLeft, bottomRight } = {}) {
+  // Imports persist their source bbox as the project's geographic reference.
+  // Explicit dialog values still win; without them the source bbox is used, but
+  // only while the canvas still has the extent it was captured with.
+  const source = project?.extensions?.osmSource;
+  const bbox = source?.bbox;
+  const matchedExtent = source?.extent &&
+    Math.abs(Number(source.extent.width) - Number(project?.extent?.width)) <= 1e-6 &&
+    Math.abs(Number(source.extent.height) - Number(project?.extent?.height)) <= 1e-6;
+  if ((!topLeft || !bottomRight) && matchedExtent && bbox &&
+      [bbox.minlon, bbox.minlat, bbox.maxlon, bbox.maxlat].every(Number.isFinite)) {
+    topLeft = { lon: bbox.minlon, lat: bbox.maxlat };
+    bottomRight = { lon: bbox.maxlon, lat: bbox.minlat };
+  }
   if (!topLeft || !bottomRight) throw Error('请指定画布左上角和右下角的经纬度');
   const values = [topLeft.lon, topLeft.lat, bottomRight.lon, bottomRight.lat];
   if (!values.every((value) => Number.isFinite(Number(value)))) throw Error('经纬度必须是有效数字');

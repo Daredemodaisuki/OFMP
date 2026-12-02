@@ -65,10 +65,23 @@ function polygonLayerChoices(project) {
     .filter((item) => item.geometry === 'polygon' && !item.legacy && !item.internal);
 }
 
+const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
 /**
- * Move a composite face to another polygon layer. Fixed classification tags of
- * the old layer are removed only when they still carry the old fixed value, so
- * free tags written by the author survive the switch.
+ * Remove per-relation style keys that only mirror the old layer style. Keys the
+ * author changed keep their value and stay an explicit override.
+ */
+function stripInheritedStyle(style, inherited) {
+  if (!style || !inherited) return;
+  for (const key of Object.keys(style))
+    if (sameValue(style[key], inherited[key])) delete style[key];
+}
+
+/**
+ * Move a composite face to another polygon layer. Tags, domain fields and the
+ * per-relation render override are updated atomically: fixed classification
+ * tags of the old layer are removed only when they still carry the old fixed
+ * value, so free tags written by the author survive the switch.
  */
 function setAreaCategory(project, relation, categoryId) {
   const live = (project.relations || []).find((item) => item.id === relation.id);
@@ -82,6 +95,26 @@ function setAreaCategory(project, relation, categoryId) {
   for (const [key, value] of Object.entries(nextSemantics)) tags[key] = value;
   setRelationTags(project, live.id, tags);
   live.category = categoryId || 'multipolygon';
+
+  // Domain values are a second copy of the same classification. Leaving the
+  // old layer's fixed fields behind made the saved file disagree with its tags.
+  if (live.properties && typeof live.properties === 'object')
+    for (const [key, value] of Object.entries(oldSemantics))
+      if (sameValue(live.properties[key], value) && nextSemantics[key] !== value)
+        delete live.properties[key];
+
+  // A stored relation style overrides the layer style. Drop the keys that were
+  // copied from the old layer so the new layer becomes visible; explicit author
+  // overrides differ from the old layer style and are preserved.
+  const inherited = oldId ? project?.styles?.[oldId] : null;
+  stripInheritedStyle(live.style, inherited);
+  const stored = project?.render?.entities?.[`osm:relation:${live.id}`];
+  stripInheritedStyle(stored?.style, inherited);
+  const meta = project?.domain?.osmMeta?.[`osm:relation:${live.id}`];
+  if (meta) {
+    meta.category = live.category;
+    meta.properties = live.properties;
+  }
 }
 
 function memberLabel(project, member) {

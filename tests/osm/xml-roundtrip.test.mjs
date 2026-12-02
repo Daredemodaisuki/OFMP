@@ -203,9 +203,19 @@ test('an authored tag that starts with osm: survives XML export and import uncha
   assert.equal(osmTagObject(road.tags).highway, 'residential');
 });
 
-test('invalid exports are rejected instead of silently writing wrong coordinates', () => {
+test('export falls back to the persisted import bbox and rejects projects without one', () => {
   const { project } = importOsmXml(SAMPLE);
-  assert.throws(() => exportOsmXml(project), /左上角/);
+  assert.deepEqual(project.extensions.osmSource.bbox, {
+    minlon: 110, minlat: 30, maxlon: 110.02, maxlat: 30.01,
+  });
+  const result = exportOsmXml(project);
+  assert.match(result.xml, /<bounds minlat="30" minlon="110" maxlat="30.01" maxlon="110.02"\/>/);
+  const again = importOsmXml(result.xml).project;
+  const road = byOid(again, 10);
+  const sourceRoad = byOid(project, 10);
+  assert.ok(Math.abs(again.nodes[road.nodes[0]].x - project.nodes[sourceRoad.nodes[0]].x) < 0.01);
+
+  assert.throws(() => exportOsmXml(createProject()), /左上角/);
   assert.throws(
     () => exportOsmXml(project, { topLeft: { lon: 110, lat: 30 }, bottomRight: { lon: 111, lat: 31 } }),
     /右下角纬度/,
