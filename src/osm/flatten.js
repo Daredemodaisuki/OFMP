@@ -21,6 +21,11 @@ function referencedNodes(entities) {
   for (const way of Object.values(entities.osm.ways || {})) {
     for (const id of way.nodes || []) ids.add(id);
   }
+  for (const relation of Object.values(entities.osm.relations || {})) {
+    for (const member of relation.members || []) {
+      if ((member.type || member.kind) === 'node') ids.add(member.ref || member.id);
+    }
+  }
   return ids;
 }
 
@@ -46,20 +51,15 @@ export function exportOsmEntities(project) {
   const policy = { assemblies: [], texts: [], guides: [] };
   const warnings = [];
 
-  // Anchors of exported texts and node members of flattened assemblies must
-  // survive even when another skipped text shares the same node.
+  // Anchors of exported texts must survive even when another skipped text
+  // shares the same node. Assembly node members are intentionally NOT added:
+  // a point-type assembly's own vertex can be a leftover control point with no
+  // OSM geometry, and keeping it here would reintroduce blank nodes on export.
   const protectedNodes = new Set(referenced);
   for (const text of Object.values(entities.ofmp?.texts || {})) {
     if (exportPolicyOf(text, 'text') === 'skip') continue;
     const nodeId = nodeIdOf(text.anchor);
     if (nodeId) protectedNodes.add(nodeId);
-  }
-  for (const assembly of Object.values(entities.ofmp?.assemblies || {})) {
-    if (exportPolicyOf(assembly, 'assembly') === 'skip') continue;
-    for (const member of assembly.members || []) {
-      const parsed = parseRef(member.ref);
-      if (parsed?.ns === 'osm' && parsed.kind === 'node') protectedNodes.add(parsed.id);
-    }
   }
 
   for (const [id, text] of Object.entries(entities.ofmp?.texts || {})) {
@@ -97,6 +97,20 @@ export function exportOsmEntities(project) {
   for (const [id, guide] of Object.entries(entities.ofmp?.guides || {})) {
     policy.guides.push({ id, exportPolicy: exportPolicyOf(guide, 'guide'), scope: guide.scope });
   }
+
+  // Assembly editing can leave behind untagged nodes that no way or relation
+  // references (control points, stale contacts, removed track vertices). They
+  // carry no OSM meaning and JOSM reports them as unused/blank nodes. Drop them
+  // at the export boundary; tagged nodes, text anchors and assembly node
+  // members are protected above and always survive.
+  let dropped = 0;
+  for (const [id, node] of Object.entries(nodes)) {
+    if (!protectedNodes.has(id) && !Object.keys(node.tags || {}).length) {
+      delete nodes[id];
+      dropped++;
+    }
+  }
+  if (dropped) warnings.push({ code: 'unused-node', count: dropped });
 
   return { entities: { nodes, ways, relations }, policy, warnings };
 }
