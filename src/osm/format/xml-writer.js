@@ -68,11 +68,59 @@ export function canvasGeoBounds(project, { topLeft, bottomRight } = {}) {
 }
 
 /**
+ * 项目里可能同时存在多个内部节点指向同一个 OSM oid（编辑时复制节点会连
+ * oid 和 meta 一起复制），也可能有编辑时落在已有节点上的无 tag 新节点。
+ * 它们坐标相同但内部 id 不同，导出时会写出多个同坐标节点，JOSM 判为
+ * duplicate nodes。
+ *
+ * 这里按输出精度（7 位小数）分组，只把无 tag 的节点并入同坐标的保留节点，
+ * 带 tag 的节点一律不合并以免丢失语义。组内优先级：
+ * 有 tag > 正数 oid > oid 绝对值小 > 内部 id 字典序。
+ * 返回内部 id 的重定向表，同时供 way/relation 修正引用。
+ */
+function dedupeCoincidentNodes(entities, geo, warnings) {
+  const groups = new Map();
+  for (const [id, node] of Object.entries(entities.nodes || {})) {
+    const point = geo.toGeo(node.x, node.y);
+    const key = `${formatNumber(point.lat)}|${formatNumber(point.lon)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ id, node });
+  }
+
+  const tagged = (item) => Object.keys(item.node.tags || {}).length > 0;
+  const oid = (item) => Number(item.node.oid);
+  const positive = (item) => Number.isFinite(oid(item)) && oid(item) > 0;
+  const magnitude = (item) => (Number.isFinite(oid(item)) ? Math.abs(oid(item)) : Infinity);
+
+  const redirect = new Map();
+  let merged = 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const ranked = [...group].sort((a, b) => {
+      if (tagged(a) !== tagged(b)) return tagged(a) ? -1 : 1;
+      if (positive(a) !== positive(b)) return positive(a) ? -1 : 1;
+      if (positive(a) && oid(a) !== oid(b)) return oid(a) - oid(b);
+      if (magnitude(a) !== magnitude(b)) return magnitude(a) - magnitude(b);
+      return String(a.id).localeCompare(String(b.id));
+    });
+    const survivor = ranked[0];
+    for (const item of group) {
+      if (item.id === survivor.id || tagged(item)) continue;
+      redirect.set(item.id, survivor.id);
+      merged++;
+    }
+  }
+  if (merged) warnings.push({ code: 'duplicate-node-coordinates', count: merged });
+  return redirect;
+}
+
+/**
  * 写出 `.osm` XML。
  *
  * 只读取 `entities.osm`（通过 exportOsmEntities 执行原生实体 flatten），
  * 保留读入时的 oid：正数/负数 id 原样复用，只有缺失或重复的本地对象才在
  * 本次导出会话分配新的负 id，不写回项目。
+ * 写出前会合并同坐标的无 tag 重复节点，避免 JOSM 报 duplicate nodes。
  */
 export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
   if (project?.coordinateSystem?.type === 'planet')
@@ -81,6 +129,8 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
   const exported = exportOsmEntities(project);
   const entities = exported.entities || {};
   const warnings = [...(exported.warnings || [])];
+  const redirect = dedupeCoincidentNodes(entities, geo, warnings);
+  for (const id of redirect.keys()) delete entities.nodes[id];
   const used = { node: new Set(), way: new Set(), relation: new Set() };
   const ids = { node: new Map(), way: new Map(), relation: new Map() };
   let negative = -1;
@@ -128,8 +178,15 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
     }))
     .sort((a, b) => a.xmlId - b.xmlId)
     .map((way) => {
-      const refs = way.nodes.map((nodeId) => ids.node.get(nodeId))
-        .filter((value) => Number.isFinite(value));
+      const refs = [];
+      for (const nodeId of way.nodes) {
+        const ref = ids.node.get(redirect.get(nodeId) || nodeId);
+        if (!Number.isFinite(ref)) continue;
+        // 合并重合节点后，原本相邻的两个不同节点可能变成同一引用；
+        // 去掉由此产生的连续重复，避免写出退化边。
+        if (refs.length && ref === refs[refs.length - 1]) continue;
+        refs.push(ref);
+      }
       if (!refs.length) return '';
       // Area ways must be explicitly closed in OSM. Drawn areas and holes store
       // the closing edge implicitly, so repeat the first node here instead of in
@@ -150,7 +207,8 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
     .map((relation) => {
       const members = [];
       for (const member of relation.members || []) {
-        const ref = ids[member.type]?.get(member.ref);
+        const internalRef = member.type === 'node' ? (redirect.get(member.ref) || member.ref) : member.ref;
+        const ref = ids[member.type]?.get(internalRef);
         if (!Number.isFinite(ref)) {
           warnings.push({ code: 'missing-member', relation: relation.id, member });
           continue;
