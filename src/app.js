@@ -38,6 +38,7 @@ import {isAdministrativePlace,isAdministrativeBoundary,adminLevel,boundaryCatego
   setAdminRelation,maintainAdministrativeBoundaries,primeAdministrativeTopology,remapAdministrativeSelection} from './editor/model/administrative-boundaries.js';
 import { issueMarker } from './editor/render/issue-marker.js';
 import { snapTargetPath, rememberEndTarget } from './smart-roads/geometry/end-target.js';
+import { bindSmartMemberEndpoint } from './smart-roads/model/member-attachments.js';
 import { showLayerOpacity } from './editor/ui/layer-opacity.js';
 import { orthogonalSnap } from './editor/input/bindings.js';
 import { COMMAND_SHORTCUTS, TAB_COMMANDS } from './editor/input/command-shortcuts.js';
@@ -89,7 +90,7 @@ import { propertyTabs as groupedPropertyTabs, parkCanvasControls } from './smart
 import { roadDrawingPreview, continuationFeatureIds } from './smart-roads/ui/drawing-preview.js';
 import { smartRoadNodeSnap } from './smart-roads/geometry/node-snap.js';
 import { drawingRoadProfile, drawingSmartRoadEnabled } from './smart-roads/model/profile.js';
-import { installLayerReorder } from './editor/ui/layer-reorder.js';
+import { installLayerReorder, installReferenceReorder } from './editor/ui/layer-reorder.js';
 import { welcome, newMapDialog, planetDialog } from './planet/setup.js';
 import { createPlanet } from './planet/project.js';
 import { earthLike, geographicCoordinate, isPlanet, planetExtent, projectCoordinate, MAX_LATITUDE } from './planet/coordinates.js';
@@ -97,7 +98,7 @@ import { mercatorExportRegion } from './planet/edit-window.js';
 import { terrainImport, terrainExport } from './planet/terrain-import.js';
 import { groundDrag, groundFrame, localPlanetCoordinates, localReferenceTransform, longitudeNear } from './planet/ground-transform.js';
 import { runProgress } from './editor/ui/progress.js';
-import { groupName, orderedGroups } from './editor/ui/layer-groups.js';
+import { ALL_LAYER_GROUP, favoriteLayers, groupName, orderedGroups } from './editor/ui/layer-groups.js';
 import { gridMarkup } from './editor/render/grid.js';
 import { usesGraticule } from './planet/editor-grid.js';
 import { comparePaint, paintBand, paintClass, POINT_ICON_PAINT_BAND, preparedPaintOrder } from './editor/geometry/paint-order.js';
@@ -119,6 +120,7 @@ import { prepareNodeDrag, translateNodeDrag } from './editor/geometry/move-selec
 import { installCircleTool } from './editor/ui/circle-tool.js';
 import { installRoadJunctionTools } from './editor/ui/road-junction-tools.js';
 import { installEngineeringTool } from './editor/ui/engineering-tool.js';
+import { installSketchTool } from './editor/sketch/tool.js';
 import { installRailwayTool } from './editor/ui/railway-tool.js';
 import { platformAxis, platformUsesTrack, reversePlatformTrack, syncPlatforms } from './editor/model/platforms.js';
 import { engineeringBisectorSnap, projectOnGuide } from './editor/geometry/engineering-alignment.js';
@@ -153,7 +155,8 @@ import { selectionMarkup, sourceSelectionMarkup, memberWaySelectionMarkup, geome
 import { holePreview } from './editor/geometry/area-operations.js';
 import { operationHint, shortcutLabel } from './editor/ui/operation-hints.js';
 import { INTERFACE_COMPONENTS, applyInterfaceSettings } from './editor/state/interface-components.js';
-import { exportFileBase, projectFileName, exportDimensions, createRasterPDF, createTIFF, dataURLBytes, bytesDataURL } from './editor/render/map-export.js';
+import { exportFileBase, projectFileName, exportDimensions, pdfExportPage, printPDFInBrowser, createTIFF, dataURLBytes, bytesDataURL } from './editor/render/map-export.js';
+import { encodeMapPNG, renderRasterTiles } from './editor/render/export-raster.js';
 import {renderExportMap}from './editor/render/export-map.js';
 import {mapExportDialog}from './editor/ui/map-export-dialog.js';
 import { HistoryCodec } from './editor/state/history-codec.js';
@@ -168,13 +171,14 @@ import { appendObjectTransformControls, transformBounds, transformSelection } fr
 import { nodesInBox, deleteNodes, copyNodes, pasteNodes, moveNodes } from './editor/geometry/node-edit.js';
 import { captureGeneratedMemberNodes } from './smart-roads/model/manual-sections.js';
 import { settings, ZoomLevels, osmZoom, minimumZoom, roadPaintOrder, defaultPriority } from './editor/state/settings.js';
-import { REFERENCE_GROUP, referenceLayerKey, isReferenceLayerKey, referenceVisible, referenceLocked, referenceOpacity, planetBasemapLocked } from './editor/model/reference-layer.js';
+import { REFERENCE_GROUP, referenceLayerKey, isReferenceLayerKey, referenceVisible, referenceLocked, referenceOpacity, planetBasemapLocked, referenceFamilyId, moveReferenceLayers } from './editor/model/reference-layer.js';
 import { VectorTileCache, geometryVisibleAtZoom, geometryPaintedAtZoom, labelVisibleAtZoom } from './editor/render/tiles.js';
 import {styleLayoutScale}from'./editor/render/style-zoom.js';
 import { compatibleOutlines, outlinePaint } from './editor/render/shared-outline.js';
 import { cameraSceneFits, sceneCoverage, sceneNeedsRefresh, sceneWindow } from './editor/render/scene-window.js';
 import { dragPaintSelector, dragPaintOwners, patchDragScene } from './editor/render/drag-scene.js';
 import { nearestOnPoints, intersectsBox, pointInPolygon } from './editor/geometry/line-math.js';
+import { objectMeasurements, formatObjectMeasurement } from './editor/geometry/object-measurements.js';
 import { nearestOrthogonalGuide as findOrthogonalGuide, selectOrthogonalReference } from './editor/geometry/orthogonal-guide.js';
 import { createSideRoads } from './editor/geometry/side-roads.js';
 import {
@@ -187,7 +191,7 @@ import {
   scaleMarkup,
 } from './editor/ui/editor-ui.js';
 import { LAYER_DOMAIN_ORDER } from './editor/model/layer-domain.js';
-import { COMMON_TYPES, LABEL_DEFAULT_PLACE, LABEL_TYPES, labelMetrics } from './editor/model/catalog.js';
+import { LABEL_DEFAULT_PLACE, LABEL_TYPES, labelMetrics } from './editor/model/catalog.js';
 import { AutosaveController } from './editor/state/autosave.js';
 import { isRoad, isRail, defaultLevel, osmHighway } from './editor/model/catalog.js';
 import { importOsmXml, isOsmXml } from './osm/import.js';
@@ -212,7 +216,7 @@ import {
 } from './editor/model/model.js';
 import { serializeProject, stripLegacySnapshotTags } from './editor/model/layered-schema.js';
 import { drawing, exportSVG, esc, featureStyle, lineWidth, usesScreenWidth } from './editor/render/render.js';
-import { prepareCameraScene, updateRetainedScene, updateSVGContents, hasRenderedLabel, renderedLabels } from './editor/render/retained-scene.js';
+import { prepareCameraScene, updateRetainedScene, updateSVGContents, hasRenderedLabel, renderedLabels, hasSuppressedIcon } from './editor/render/retained-scene.js';
 import { CameraRenderer } from './editor/render/camera-client.js';
 import { sceneGestureOptions } from './editor/render/gesture-options.js';
 import { referenceMarkup, updateReferenceImage } from './editor/render/reference.js';
@@ -234,6 +238,8 @@ import {
 import { svgGroups, sanitizeSVG, extractSVG, importFactor } from './editor/import/import.js';
 import {migrateLegacyEmbeddedImages} from './editor/import/legacy-images.js';
 import { rasterPreviewBlob } from './editor/render/raster-preview.js';
+import { RasterDetailCache, rasterUVBounds } from './editor/render/raster-detail.js';
+import { referenceLocal } from './editor/geometry/reference-transform.js';
 import {
   ensureProperties,
   propertyFields,
@@ -261,8 +267,6 @@ import { createStyleArchive, readStyleFile, loadStylePreset } from './editor/mod
 import { isTextCategory as isLabelCategoryId, isTextFeature as isLabelFeature, objectType } from './editor/model/catalog.js';
 import { initI18n, defaultMapName, locale, t } from './editor/ui/i18n.js';
 initI18n();
-const labelType = (place) =>
-  LABEL_TYPES.find((item) => item.id === place) || LABEL_TYPES.find((item) => item.id === LABEL_DEFAULT_PLACE);
 const $ = (id) => document.getElementById(id),
   map = $('map'),
   NS = 'http://www.w3.org/2000/svg';
@@ -384,12 +388,13 @@ let advanced = null,
 let measurement = null;
 let objectSearchPreview=[];
 let completedMeasurements = [];
+let measuringObjects = false;
+let objectMeasurementCache = null;
 let issueFocus = null, transformOpen = false;
 let cursorOnMap = false;
 let pendingModifierNodeAction = null;
 const modifierTapLimitMs = 220;
 function cancelModifierNodeAction() {
-  if (pendingModifierNodeAction?.timer) clearTimeout(pendingModifierNodeAction.timer);
   pendingModifierNodeAction = null;
 }
 const historyCodec = new HistoryCodec(),
@@ -432,6 +437,7 @@ let selectionTools = null;
 let circleTool = null;
 let roadJunctionUI = null;
 let engineeringUI = null;
+let sketchUI = null;
 let railwayUI = null;
 let relationUI = null;
 let smartRoadUI = null;
@@ -463,14 +469,16 @@ let contentRevision = 0,
   cameraRevision = 0,
   layerQuery = '',
   layerDomainFilter = new Set(),
-  layerGroupFilter = null,
+  layerGroupFilter = ALL_LAYER_GROUP,
   lastSceneKey = '';
 let layerSearchOverlay = null;
 let layerFilterBar = null, layerTabsBar = null;
+let layerTabActive = null;
 function effectiveLayerDomains() {
   return layerDomainFilter.size === 0 || layerDomainFilter.size === LAYER_DOMAIN_ORDER.length
     ? null : new Set(layerDomainFilter);
 }
+
 let shortcutSpaceScopeKey;
 
 function syncShortcutSpaceScope() {
@@ -577,23 +585,25 @@ function structureEditContext(feature) {
 function roadCrossingContext(feature) {
   if (tileCache.sourceProject !== project || tileCache.sourceFeatures !== project.features ||
       !tileCache.sourceIndex || !tileCache.sourceChildrenOf) return null;
-  const roots = nodeWindow(project, feature).roots.filter(Boolean);
-  if (!roots.length) return null;
-  const box = {
-    x: Math.min(...roots.map((root) => root.x)) - 1,
-    y: Math.min(...roots.map((root) => root.y)) - 1,
-    x2: Math.max(...roots.map((root) => root.x2)) + 1,
-    y2: Math.max(...roots.map((root) => root.y2)) + 1,
-  };
   const added = project.features.slice(tileCache.sourceLength);
-  const candidates = [...new Set([
-    ...tileCache.sourceCandidates(box),
-    ...added.filter((item) => {
-      const bounds = tileCache.sourceBounds(project, item);
-      return bounds && bounds.x <= box.x2 && bounds.x2 >= box.x && bounds.y <= box.y2 && bounds.y2 >= box.y;
-    }),
-    feature,
-  ])];
+  const addedBounds = added.map(item => ({ item, bounds: tileCache.sourceBounds(project, item) }));
+  const candidatesFor = (path) => {
+    const roots = nodeWindow(project, path).roots.filter(Boolean);
+    if (!roots.length) return [];
+    const box = {
+      x: Math.min(...roots.map(root => root.x)) - 1,
+      y: Math.min(...roots.map(root => root.y)) - 1,
+      x2: Math.max(...roots.map(root => root.x2)) + 1,
+      y2: Math.max(...roots.map(root => root.y2)) + 1,
+    };
+    return [
+      ...tileCache.sourceCandidates(box),
+      ...addedBounds.filter(({ bounds }) =>
+        bounds && bounds.x <= box.x2 && bounds.x2 >= box.x && bounds.y <= box.y2 && bounds.y2 >= box.y)
+        .map(({ item }) => item),
+    ];
+  };
+  const candidates = [...new Set([...candidatesFor(feature), feature])];
   const children = [...new Set([
     ...(tileCache.sourceChildrenOf.get(feature.id) || []).map((id) => tileCache.sourceById.get(id)).filter(Boolean),
     ...added.filter((item) => item.extensions?.smartPart?.parent === feature.id),
@@ -601,6 +611,7 @@ function roadCrossingContext(feature) {
   const lookup = new Map([...candidates, ...children].map((item) => [item.id, item]));
   return {
     candidates,
+    candidatesFor,
     children,
     lookup: (id) => lookup.get(id) || tileCache.sourceById.get(id) || null,
     ownersOf: (id) => [...(tileCache.sourceNodeOwners.get(id) || [])]
@@ -733,6 +744,7 @@ function invalidateScene({pointOnly = false,appendOnly = false,unchangedRoads=fa
       project,
       revision,
       [...(drag.type === 'objects' ? drag.ids || [] : [drag.featureId, ...(drag.smartSourceIds || [])]),
+        ...(drag.smartRoadChanges || []),
         ...(platformsChanged ? project.features.filter(f=>f.extensions?.railwayPlatform&&!f.extensions.platformLocked).map(f=>f.id) : [])],
       draggedNodes, nodeOwnershipUnchanged,
     );
@@ -941,7 +953,8 @@ function changed(label, options) {
     snapshotCache={project,revision:contentRevision,data:options.restoredData};
     persistedSnapshot=options.restoredRef?.__ofmp_history?{data:options.restoredData,ref:options.restoredRef}:null;
   }
-  if (!nameOnly && !referenceOnly && !rasterOnly && !extentOnly) invalidateScene({ ...options, platformsChanged });
+  if (!nameOnly && !referenceOnly && !rasterOnly && !extentOnly && !options?.sketchOnly)
+    invalidateScene({ ...options, platformsChanged });
   if (typeof autosave !== 'undefined') autosave.configure();
   dirty = true;
   if (mobile) {
@@ -978,10 +991,11 @@ function changed(label, options) {
     $('undo').disabled=!history.length;$('redo').disabled=!future.length;
     panels();return;
   }
-  if (nameOnly || referenceOnly || rasterOnly) {
+  if (nameOnly || referenceOnly || rasterOnly || options?.sketchOnly) {
     if (nameOnly) document.title = displayedProjectName() + ' — OFMP 1.0';
     else if (rasterOnly) paintRasterReferenceDrag();
-    else planetUI?.refreshReferences({ namesOnly: options.planetReferenceNamesOnly });
+    else if (referenceOnly) planetUI?.refreshReferences({ namesOnly: options.planetReferenceNamesOnly });
+    else sketchUI?.schedule();
     $('undo').disabled = !history.length;
     $('redo').disabled = !future.length;
   } else {
@@ -1096,7 +1110,10 @@ function syncLabelPreview(name) {
     frame = document.querySelector(`[data-label-selection="${CSS.escape(labelEditor.id)}"]`);
   if (!point) return;
   const layout = styleLayoutScale(project, scale(), zoomLevels.layoutScale, revision);
-  const metrics = labelMetrics({ ...feature, name }, scale(), resolvedTextStyle(project, feature, osmZoom(layout)));
+  const style = resolvedTextStyle(project, feature, osmZoom(layout));
+  // A native textarea indexes the authored lines. Keep the SVG feedback on
+  // those same lines while editing, including when the saved style wraps text.
+  const metrics = labelMetrics({ ...feature, name }, scale(), { ...style, wrapWidthPx: 0 });
   if (frame) {
     const center = renderedLabelCenter(feature) || point;
     frame.setAttribute('x', center.x - metrics.boxWidth / 2);
@@ -1106,6 +1123,7 @@ function syncLabelPreview(name) {
   }
   const selector = `[data-label="${CSS.escape(labelEditor.id)}"]`;
   document.querySelectorAll(`text${selector}`).forEach((element) => {
+    element.classList.add('map-label-editing-text');
     const textPath = element.querySelector('textPath');
     if (textPath) textPath.textContent = name;
     else {
@@ -1121,22 +1139,6 @@ function syncLabelPreview(name) {
       }));
     }
   });
-  syncLabelEditorSurface();
-}
-function syncLabelEditorSurface() {
-  if (!labelEditor) return;
-  const frame = document.querySelector(`[data-label-selection="${CSS.escape(labelEditor.id)}"]`),
-    wrap = $('mapLabelEditorWrap'), input = $('mapLabelEditor');
-  if (!frame || !wrap || !input) return;
-  const rect = frame.getBoundingClientRect();
-  if (!(rect.width > 0) || !(rect.height > 0)) return;
-  // The HTML input covers the normal selection frame only to provide native
-  // caret and drag selection. The SVG label remains the sole visible text.
-  wrap.style.width = `${rect.width}px`;
-  wrap.style.height = `${rect.height}px`;
-  input.style.width = '100%';
-  input.style.maxWidth = 'none';
-  input.style.height = '100%';
 }
 function positionLabelEditor() {
   const input = $('mapLabelEditor'),
@@ -1175,20 +1177,27 @@ function positionLabelEditor() {
   else toggle.style.pointerEvents = 'auto';
   toggle.dataset.nameGeneratorTarget = editing ? 'mapLabelEditor' : 'featureName';
   if (!editing) return;
-  const labelStyle = feature.label || labelType(read(feature, { kind: 'properties', key: 'place' }));
-  input.style.fontSize = (labelStyle.sizePx || 14) + 'px';
-  input.style.fontWeight = labelStyle.weight || 500;
-  // The final SVG label supplies the visible glyphs while editing. Keep only
-  // the caret from this transparent input so the editor cannot become a
-  // second, differently styled text box.
-  input.style.color = 'transparent';
-  input.style.fontFamily = 'Segoe UI, Microsoft YaHei, sans-serif';
-  input.style.transform = `rotate(${labelStyle.angle || 0}deg)`;
-  // Use the same bounds as the SVG selection frame.  The editor is an input,
-  // so it must never grow into a second, unrelated text-box design.
-  input.style.width = '100%';
-  input.style.maxWidth = 'none';
-  input.style.height = '100%';
+  const layout = styleLayoutScale(project, scale(), zoomLevels.layoutScale, revision);
+  const metrics = labelMetrics({ ...feature, name: input.value }, scale(),
+    { ...resolvedTextStyle(project, feature, osmZoom(layout)), wrapWidthPx: 0 });
+  const label = renderedLabels($('scene'), feature.id).find(node => node.localName === 'text');
+  const paint = label && getComputedStyle(label), matrix = label?.getScreenCTM();
+  const svgScale = matrix ? Math.hypot(matrix.a, matrix.b) : 0;
+  const fontSize = (paint && parseFloat(paint.fontSize) * svgScale) || metrics.sizePx;
+  const lineHeight = metrics.lineHeightPx * fontSize / metrics.sizePx;
+  const glyphWidth = label && svgScale
+    ? Math.max(0, ...Array.from(label.querySelectorAll('tspan'), span => span.getComputedTextLength())) * svgScale
+    : 0;
+  input.style.fontSize = `${fontSize}px`;
+  input.style.fontWeight = paint?.fontWeight || metrics.style.weight || 500;
+  input.style.fontStyle = paint?.fontStyle || metrics.style.fontStyle || 'normal';
+  input.style.fontFamily = paint?.fontFamily || metrics.style.fontFamily || 'Noto Sans CJK SC, Segoe UI, Microsoft YaHei, sans-serif';
+  input.style.letterSpacing = paint?.letterSpacing || 'normal';
+  const angle = matrix ? Math.atan2(matrix.b, matrix.a) * 180 / Math.PI : Number(metrics.style.angle) || 0;
+  input.style.transform = `translate(-50%, -50%) rotate(${angle}deg)`;
+  input.style.lineHeight = `${lineHeight}px`;
+  input.style.width = `${Math.max(rect.width, glyphWidth + 2)}px`;
+  input.style.height = `${lineHeight * metrics.lines.length}px`;
 }
 function finishLabelEditor(cancel = false) {
   if (!labelEditor) return;
@@ -1204,6 +1213,8 @@ function finishLabelEditor(cancel = false) {
   input.hidden = true;
   $('mapLabelGeneratorToggle').hidden = true;
   document.body.removeAttribute('data-editing-label');
+  document.querySelectorAll('.map-label-editing-text')
+    .forEach(element => element.classList.remove('map-label-editing-text'));
   // If the map editor is ended from Enter, Escape, blur, or a tool switch,
   // close any generator still targeting its now-hidden input. The generator's
   // close callback is safe here because this session has already been cleared.
@@ -1239,7 +1250,7 @@ function beginLabelEditor(feature, created = false, { deferRender = false } = {}
   // syncLabelPreview() to update.
   if (!deferRender) {
     render();
-    if (created) syncLabelPreview(input.value);
+    syncLabelPreview(input.value);
     positionLabelEditor();
   }
   queueMicrotask(() => {
@@ -1336,6 +1347,7 @@ function clearCameraTransform() {
 }
 function placeCameraView(target) {
   map.setAttribute('viewBox', `${target.x} ${target.y} ${target.w} ${target.h}`);
+  sketchUI?.schedule();
   paintedView = { ...target };
   clearCameraTransform();
 }
@@ -1344,9 +1356,10 @@ function transformPaintedView() {
     clearCameraTransform();
     return;
   }
-  if (mobile) {
-    // Keep the SVG viewport fixed during touch gestures. Scaling the entire
-    // SVG with CSS can expose unpainted WebView compositor tiles.
+  if (mobile || planetUI?.isEditing()) {
+    // Keep the viewport fixed while the worker builds the next scene.
+    // A CSS-transformed SVG can expose unpainted compositor tiles, particularly
+    // when a projected reference extends far beyond the local editing window.
     placeCameraView(view);
     return;
   }
@@ -1515,11 +1528,13 @@ function finishCameraPreview() {
 }
 let cameraOverlayScale = null;
 function previewCamera() {
+  sketchUI?.schedule();
   if (!cameraFramePending) cameraScreenRect = $('viewport').getBoundingClientRect();
   cameraFramePending = true;
   if (cameraIdleTimer !== null) clearTimeout(cameraIdleTimer);
   cameraIdleTimer = setTimeout(() => {
     cameraIdleTimer = null;
+    if (!isPlanet(project) && rasterDetails.sources.size) renderReferenceLayer();
     finishCameraPreview();
     requestCameraScene();
   }, 110);
@@ -1620,6 +1635,7 @@ function sameReferenceLayer(a, b) {
     a.data === b.data &&
     a.previewData === b.previewData &&
     a.url === b.url &&
+    a.ref.rasterDetail === b.ref.rasterDetail &&
     a.x === b.x &&
     a.y === b.y &&
     a.width === b.width &&
@@ -1714,6 +1730,26 @@ function queueVectorReferencePreview(ref) {
 async function primeVectorReferencePreviews(p) {
   for (const ref of p.references) queueVectorReferencePreview(ref);
 }
+const rasterDetails = new RasterDetailCache(() => requestAnimationFrame(renderReferenceLayer));
+function planarRasterDetail(ref, sources) {
+  if (ref.projectionMesh || !ref.previewData && !ref.rasterSource) return null;
+  const source = rasterDetails.source(ref);
+  if (!source) return null;
+  sources.add(source.key);
+  if (cameraFramePending && cameraIdleTimer !== null)
+    return renderedReferences?.find(entry => entry.ref.id === ref.id && entry.data === ref.data)?.ref.rasterDetail || null;
+  const crop = ref.crop || { x: 0, y: 0, w: 1, h: 1 };
+  const bounds = rasterUVBounds([
+    { x: view.x, y: view.y }, { x: view.x + view.w, y: view.y },
+    { x: view.x, y: view.y + view.h }, { x: view.x + view.w, y: view.y + view.h },
+  ].map(point => {
+    const local = referenceLocal(ref, point);
+    return { x: crop.x + (local.x / ref.width + 0.5) * crop.w, y: crop.y + (local.y / ref.height + 0.5) * crop.h };
+  }));
+  const pixelScale = scale() * Math.min(devicePixelRatio || 1, 2);
+  return rasterDetails.request(ref.id, source, bounds,
+    view.w * pixelScale, view.h * pixelScale);
+}
 function renderReferenceLayer() {
   // Recreating an SVG <image> makes Chromium parse its source anew. Imported
   // OSM/Carto SVGs have tens of thousands of path nodes, and rebuilding that
@@ -1724,6 +1760,7 @@ function renderReferenceLayer() {
   // projection mask is derived with the rest of the scene. Keeping a second
   // persistent copy here would duplicate the same large SVG image.
   if (isPlanet(project)) {
+    rasterDetails.clear();
     $('referenceScene').replaceChildren();
     $('mapBackground').replaceChildren();
     $('mapBackground').paintMarkup = '';
@@ -1740,6 +1777,7 @@ function renderReferenceLayer() {
     refreshedReferenceProject = project;
   }
   assetURLs.sync(project.references);
+  const sources = new Set();
   const next = project.references
     .filter((ref) => {
       if (!referenceVisible(project, ref)) return false;
@@ -1753,7 +1791,7 @@ function renderReferenceLayer() {
       return true;
     })
     .map((ref) => ({
-      ref: { ...ref, opacity: referenceOpacity(project, ref) },
+      ref: { ...ref, opacity: referenceOpacity(project, ref), rasterDetail: planarRasterDetail(ref, sources) },
       data: ref.data,
       previewData: ref.previewData,
       url: assetURLs.referenceURL(ref),
@@ -1771,6 +1809,7 @@ function renderReferenceLayer() {
       crop: ref.crop,
       projectionMesh: ref.projectionMesh,
     }));
+  rasterDetails.retain(sources);
   const unchanged =
     renderedReferences !== null &&
     next.length === renderedReferences.length &&
@@ -1882,6 +1921,7 @@ function renderFastDragOverlay(gesture = drag) {
   // Shared nodes and smart members are part of the same changed geometry.
   // Derive just these families, retaining local member edits and source ids.
   for (const id of drag.smartSourceIds || []) ids.add(id);
+  for (const id of drag.smartRoadChanges || []) ids.add(id);
   const changedNodes = drag.type === 'node' ? [...(drag.ids || []), drag.id] : [];
   for (const id of changedNodes)
     for (const owner of tileCache.sourceNodeOwners?.get(id) || []) ids.add(owner);
@@ -2425,6 +2465,8 @@ function renderEditorOverlays(renderScale) {
       lines.push(
         `<circle cx="${q.x}" cy="${q.y}" r="${1.5 / renderScale}" fill="white" stroke="#2e8565" stroke-width="${1 / renderScale}"/>`,
       );
+    if (previewHover && drag?.type !== 'freehand')
+      lines.push(drawingMetricsMarkup(draft.at(-1), previewHover, renderScale));
   }
   if (drag?.type === 'freehand' && drag.moved) {
     lines.push(freehandMarkup());
@@ -2490,9 +2532,10 @@ function renderEditorOverlays(renderScale) {
   }
   lines.push(administrativeUI?.overlay()||'');
   lines.push(fillUI?.overlay()||'');
+  if (measuringObjects) lines.push(objectMeasurementMarkup(renderScale));
   updateEditorOverlay(lines.join(''));
   refreshEngineeringOverlay();
-  if (labelEditor && $('mapLabelEditor').value !== labelEditor.initialValue)
+  if (labelEditor)
     syncLabelPreview($('mapLabelEditor').value);
   positionLabelEditor();
 }
@@ -2630,25 +2673,10 @@ function mountMobileTransform(container) {
 function referencePropertyTabs(container, reference, preferTransform = false) {
   const label = document.createElement('label');
   label.append('名称');
-  const geographic = isPlanet(project) && !planetUI?.isEditing();
-  const name = document.createElement(geographic ? 'input' : 'span');
+  const name = document.createElement('span');
   name.dataset.referenceObjectName = '';
   name.dataset.noTranslate = '';
-  if (geographic) {
-    name.value = reference.name || reference.fileName || '';
-    name.placeholder = '图片';
-    const original = name.value;
-    name.addEventListener('change', () => {
-      if (!planetUI.renameReference(reference.id, name.value)) name.value = original;
-    });
-    name.addEventListener('keydown', event => {
-      if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.key === 'Escape') name.value = original;
-      name.blur();
-    });
-  } else name.textContent = reference.name || '图片';
+  name.textContent = reference.name || reference.fileName || '图片';
   label.append(name);
   container.prepend(label);
   groupedPropertyTabs(container, preferTransform ? 'transform' : 'object', `reference:${reference.id}`, {
@@ -3081,22 +3109,53 @@ function panels() {
     if (layerFilterBar) updateMarkup(layerFilterBar, layerFilterMarkup(domains));
     if (!mobile && layerTabsBar) {
       const groups = layerTabGroups(project, { domains, query: layerQuery });
-      if (layerGroupFilter && !groups.includes(layerGroupFilter)) layerGroupFilter = null;
-      updateMarkup(layerTabsBar, layerTabsMarkup(project, { domains, query: layerQuery, focusGroup: layerGroupFilter }));
+      const activeGroup = category(active)?.group;
+      const activeChanged = active !== layerTabActive;
+      layerTabActive = active;
+      if (!groups.includes(layerGroupFilter)) layerGroupFilter = ALL_LAYER_GROUP;
+      if (layerGroupFilter !== ALL_LAYER_GROUP && activeChanged && !layerQuery.trim() && groups.includes(activeGroup))
+        layerGroupFilter = activeGroup;
+      updateMarkup(layerTabsBar, layerTabsMarkup(groups, layerGroupFilter));
     }
     updateMarkup(list, layerMarkup(project, {
       active,
       hidden,
       locked,
       viewOnly,
-      expanded: expandedGroups,
       query: layerQuery,
       mobile,
       domains,
+      expanded: expandedGroups,
       focusGroup: mobile ? null : layerGroupFilter,
     }));
     if (mobile) list.closest('.layers').classList.toggle('android-layer-target', mobileLayerTarget);
-    if (mobile) refreshAndroidLayerColumns(list);
+    if (mobile) refreshAndroidLayerColumns(list, project);
+  }
+  const selectedReference = referenceSelection && referenceForLayer(referenceSelection);
+  document.querySelectorAll('#layerList [data-reference-layer]').forEach(row => {
+    const current = selectedReference && (row.dataset.referenceFamily
+      ? row.dataset.referenceFamily === referenceFamilyId(selectedReference)
+      : row.dataset.referenceLayer === selectedReference.id);
+    row.classList.toggle('current', !!current);
+  });
+  if (sketchUI?.active()) {
+    const container = $('properties');
+    container.replaceChildren();
+    appendLayerProperties([active]);
+    if (mobile) {
+      const fields = $('androidSketchOptions');
+      fields.replaceChildren();
+      sketchUI.renderPanel(fields, true);
+      androidSelectionBar?.update();
+    } else {
+      sketchUI.renderPanel(container);
+      groupedPropertyTabs(container, 'sketch', `sketch:${project.id}`, {
+        hasSelection: false, showTransform: false, force: sketchUI.takeNavigation(),
+      });
+    }
+    sketchUI.schedule();
+    if (mobile && androidPropertySheet?.dialog.open) mountMobileProperties(container);
+    return;
   }
   // A selected object always owns the inspector.  The old drawing-mode guard
   // discarded the selected feature whenever the active tool was still line,
@@ -3112,11 +3171,11 @@ function panels() {
     const container = $('properties');
     const reference = planetAtlas(project).references[referenceSelection];
     container.replaceChildren();
-    if (!mobile || mobileTransform) planetUI?.referenceControls?.(referenceSelection, container, androidTransformView());
+    if (transformOpen || mobileTransform) planetUI?.referenceControls?.(referenceSelection, container, androidTransformView());
     if (mobile) {
       mountMobileTransform(container);
       androidSelectionBar?.update();
-    } else if (reference) referencePropertyTabs(container, reference, transformOpen);
+    } else if (reference && transformOpen) referencePropertyTabs(container, reference, true);
     return;
   }
   if (mobile && referenceSelection && project.references.some(ref => ref.id === referenceSelection)) {
@@ -3790,11 +3849,12 @@ function selectReference(id, { transform = false } = {}) {
   setTool('select', false, { transform, deferRender: true });
   referenceSelection = id;
   referenceSelectionLayers = project.extensions.layers;
-  if (id && transform && !mobile) sidebars.openRight();
+  if (id && transform && !mobile && !isPlanet(project)) sidebars.openRight();
   render();
   panels();
 }
 function setTool(value, preserve = false, options = {}) {
+  sketchUI?.close(false);
   stopMobileInsertion();
   transformOpen = !!options.transform;
   if (mobile) mobileTransform = null;
@@ -3805,6 +3865,7 @@ function setTool(value, preserve = false, options = {}) {
   if (isPlanet(project) && !planetUI?.isEditing?.() && !['select', 'measure'].includes(value)) value = 'select';
   const preserveSelection = ['insert','delete-node'].includes(value) || !!options.preserveSelection;
   touchTools.pan = touchTools.move = touchTools.direction = false;
+  if (value === 'measure') stopObjectMeasurement();
   if (value !== 'measure') { measurement = null; completedMeasurements=[]; }
   map.dispatchEvent(new CustomEvent('editor-tool-change',
     { detail: { tool: value, engineering: !!options.engineering, railway: !!options.railway, preserveFill:!!options.preserveFill } }));
@@ -3883,9 +3944,67 @@ const measurementDistance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const measurementText = (value, area = false) => area
   ? value >= 1e6 ? `${(value / 1e6).toFixed(2)} km²` : `${value.toFixed(1)} m²`
   : value >= 1000 ? `${(value / 1000).toFixed(2)} km` : `${value.toFixed(1)} m`;
-function measurementMarkup() {
+const objectMeasurementLabel = () => measuringObjects ? '取消测量对象' : '测量对象';
+function currentObjectMeasurements() {
+  if (!selected.length || isPlanet(project)) return [];
+  const key = JSON.stringify([selected, [...nodeSet]]);
+  if (objectMeasurementCache?.project !== project ||
+      objectMeasurementCache.revision !== revision || objectMeasurementCache.key !== key) {
+    objectMeasurementCache = {
+      project, revision, key,
+      results: objectMeasurements(project, selectedFeatures(), nodeSet, {
+        lookup: featureById, coordinates: localPlanetCoordinates(project),
+      }),
+    };
+  }
+  return objectMeasurementCache.results;
+}
+function stopObjectMeasurement() {
+  measuringObjects = false;
+  objectMeasurementCache = null;
+}
+function toggleObjectMeasurement() {
+  closeMenu();
+  if (measuringObjects) {
+    stopObjectMeasurement();
+    return render();
+  }
+  if (!currentObjectMeasurements().length) {
+    objectMeasurementCache = null;
+    return notify('请选择可测量的对象或连续节点');
+  }
+  if (!['select', 'box'].includes(tool) || touchTools.pan)
+    setTool('select', false, { preserveSelection: true, deferRender: true });
+  measuringObjects = true;
+  render();
+}
+function objectMeasurementMarkup(renderScale) {
+  const results = currentObjectMeasurements();
+  if (!results.length) {
+    stopObjectMeasurement();
+    return '';
+  }
+  const rows = new Map();
+  const labels = results.map(({ feature, kind, value, point }) => {
+    const center = kind === 'administrative' ? renderedLabelCenter(featureById(feature)) || point : point;
+    const key = `${Math.round(center.x * renderScale)},${Math.round(center.y * renderScale)}`;
+    const row = rows.get(key) || 0;
+    rows.set(key, row + 1);
+    const area = kind === 'area' || kind === 'administrative';
+    return `<text data-measured-feature="${esc(feature)}" data-measurement-kind="${kind}" x="${center.x}" y="${center.y + (19 + row * 16) / renderScale}">${formatObjectMeasurement(value, area)}</text>`;
+  }).join('');
+  return `<g data-object-measurements pointer-events="none" text-anchor="middle" font-size="${13 / renderScale}" fill="#000" stroke="#fff" stroke-width="${3 / renderScale}" stroke-linejoin="round" paint-order="stroke">${labels}</g>`;
+}
+function objectMeasurementMenuItem() {
+  return {
+    label: objectMeasurementLabel(),
+    shortcut: shortcutLabel(settings(project).shortcuts.measureObjects),
+    action: toggleObjectMeasurement,
+  };
+}
+function measurementMarkup(projectPoint = null) {
   return [...completedMeasurements, ...(measurement ? [measurement] : [])]
-    .map(measurementItemMarkup).join('');
+    .map((item) => measurementItemMarkup(item, projectPoint)).join('');
 }
 function measurementItemMarkup(measurement, projectPoint = null) {
   if (!measurement) return '';
@@ -4605,7 +4724,7 @@ function hitFeature(q, preferSelected, smartCenterMode = 'all', selectedFirst = 
     if (f.extensions?.smartRoad?.enabled) return f === sameLayerSmartCentre ? f : null;
     if (f.geometry === 'point') {
       const point = project.nodes[f.nodes[0]];
-      return point && Math.hypot(point.x - q.x, point.y - q.y) < 14 / scale() ? f : null;
+      return point && Math.hypot(point.x - q.x, point.y - q.y) < 14 / scale() && !hasSuppressedIcon(scene, f.id) ? f : null;
     }
     if (f.geometry === 'polygon') {
       if (paintedAreaIcon === f.id) return f;
@@ -4627,7 +4746,7 @@ function hitFeature(q, preferSelected, smartCenterMode = 'all', selectedFirst = 
   for (const f of list) {
     if (f.geometry !== 'point' || paintClass(f,project,osmZoom(effectiveScale))!=='marker' || !editable(f) || !geometryPaintedAtZoom(project,f,osmZoom(effectiveScale))) continue;
     const point = project.nodes[f.nodes[0]];
-    if (point && Math.hypot(point.x - q.x, point.y - q.y) < 14 / scale()) return f;
+    if (point && Math.hypot(point.x - q.x, point.y - q.y) < 14 / scale() && !hasSuppressedIcon(scene, f.id)) return f;
   }
   // Area-owned icons share the marker overlay; their owning polygon may be
   // below a building even though the icon itself is visibly above it.
@@ -4810,6 +4929,7 @@ function pathGestureCandidateAt(q, event, { forceInsert = false } = {}) {
     const hit = nearest(feature);
     if (hit) return { feature, hit, action };
   }
+  if (forceInsert) return null;
   // If nothing selected, use the painted smart stroke as the same fallback
   // path hit used by ordinary rendering. A materialized member resolves to
   // its own feature; generated members resolve to their smart source.
@@ -4847,6 +4967,7 @@ function beginPathGesture(lineDrag,q,e) {
     objectPending: true,
     beforeSelection: [...selected],
     targetId: clickContext?.targetId || lineDrag.feature.id,
+    wasSelected: clickContext?.wasSelected && selected.includes(lineDrag.feature.id),
     q,
     // A path gesture can also be a stationary selection click. Use the
     // configured additive-selection binding here; hard-coding Shift/Control
@@ -4935,13 +5056,31 @@ function appendDraftPoint(q) {
   }
   render();
 }
+function drawingMetricsMarkup(start, end, renderScale) {
+  const { showDrawingDistance, showDrawingBearing } = settings(project);
+  if ((!showDrawingDistance && !showDrawingBearing) || !cursorOnMap || !cursorWorld ||
+      mobileDrawing() !== 'path' || isCircleCategory(active, project) || fillUI?.isDrawing() || railwayUI?.isActive() ||
+      administrativeUI?.isSetting() || orthogonalDirectionPicking) return '';
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const distance = Math.hypot(dx, dy);
+  if (!distance) return '';
+  // Canvas north is negative Y. A direction angle increases clockwise from north.
+  const bearing = ((Math.round(Math.atan2(dx, -dy) * 1800 / Math.PI) + 3600) % 3600) / 10;
+  const text = [showDrawingDistance && `${distance.toFixed(1)} m`,
+    showDrawingBearing && `${bearing.toFixed(1)} °`].filter(Boolean).join('  ');
+  const margin = Math.min(view.w / 2, (text.length * 3.8 + 4) / renderScale);
+  const x = Math.max(view.x + margin, Math.min(view.x + view.w - margin, cursorWorld.x));
+  const y = Math.min(view.y + view.h - 4 / renderScale, cursorWorld.y + (mobile ? 34 : 20) / renderScale);
+  return `<g data-drawing-metrics pointer-events="none" text-anchor="middle" font-size="${13 / renderScale}"><text x="${x}" y="${y}" fill="#fff" stroke="#fff" stroke-width="${3 / renderScale}" stroke-linejoin="round" aria-hidden="true">${text}</text><text x="${x}" y="${y}" fill="#111">${text}</text></g>`;
+}
 function freehandMarkup() {
   if (drag?.type !== 'freehand' || !drag.moved) return '';
   const points = orthogonalDrawing && !modifierDown(settings(project).drawSnapModifier)
     ? [...(draft.length ? [draft.at(-1)] : []),drag.first,
       orthogonalSnap(orthogonalVertices([...draft,drag.first]),drag.points.at(-1),12/scale(),orthogonalReference,orthogonalDistance)]
     : [...(draft.length ? [draft.at(-1)] : []), ...drag.points];
-  return `<polyline data-freehand-preview="true" points="${points.map((p) => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="#2366a0" stroke-width="${2 / scale()}"/>`;
+  const previewScale = scale();
+  return `<g data-freehand-preview="true" pointer-events="none"><polyline points="${points.map((p) => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="#2366a0" stroke-width="${2 / previewScale}"/>${drawingMetricsMarkup(drag.first, points.at(-1), previewScale)}</g>`;
 }
 function scheduleFreehandPreview() {
   if (freehandPreviewFrame !== null) return;
@@ -4976,7 +5115,7 @@ function finishFreehand(stroke, q) {
   const raw = [...stroke.points];
   raw[0] = start;
   raw[raw.length - 1] = end;
-  const fitted = smoothFreehand(raw, stroke.scale);
+  const fitted = smoothFreehand(raw, stroke.scale, settings(project).freehandDetail);
   if (fitted.length < 2) return;
   fitted[0] = { ...start };
   fitted[fitted.length - 1] = { ...end };
@@ -5012,6 +5151,11 @@ function connectedNewRoad(f) {
 }
 function connectRoadWithSmartMembers(feature) {
   connectSmartRoadCrossings(project, feature, roadCrossingContext(feature));
+}
+function reflowDraggedSmartRoad(source, preview = false) {
+  const ids = reflowSmartRoadMembers(project, source, smartReflowContext(source, { skipDedupe: preview }));
+  drag.smartRoadChanges ??= new Set();
+  for (const id of ids) drag.smartRoadChanges.add(id);
 }
 map.addEventListener('pointerdown', (e) => {
   activeDragPerf = window.__ofmpPerformanceProbe
@@ -5140,33 +5284,28 @@ map.addEventListener('pointerdown', (e) => {
   referenceSelection = null;
   clickContext = { wasSelected: !!target && selected.includes(target.id), targetId: target?.id, q, add };
   const insertingNode = e.ctrlKey || e.metaKey;
-  const moveSelectedNodes = insertingNode && nodeSet.size > 1 &&
-    modifierDown(settings(project).drawSnapModifier);
+  const nodeModifier = insertingNode || e.shiftKey;
   const nodeAt = (feature) => nodeWindow(project, feature).nearest(q, NODE_HIT_RADIUS_PX / scale())?.id;
   const shiftGroupMove = e.shiftKey && !e.ctrlKey && !e.metaKey &&
     settings(project).objectDragModifier === 'shift' && selected.length > 1 && selected.includes(target?.id);
-  const nodeFeature = isLabelFeature(target) || shiftGroupMove ? null :
-    selected.length > 1
-      ? selected
-          .map(featureById)
-          .find(
-            (g) =>
-              g &&
-              !g.extensions?.svgSource && !editingPlatformAxis(g) &&
-              ['line', 'polygon'].includes(g.geometry) &&
-              (moveSelectedNodes ? editable(g) && nodeSet.has(nodeAt(g)) : nodeAt(g)),
-          )
-      : f;
-  // A press on a selected node can start an unsnapped group drag. Other
-  // Ctrl presses still reach the explicit line-insertion gesture.
-  if ((!insertingNode || moveSelectedNodes) && nodeFeature && ['line','polygon'].includes(nodeFeature.geometry) && editable(nodeFeature) && !nodeFeature.extensions?.svgSource && !editingPlatformAxis(nodeFeature) && tool !== 'box') {
+  const nodeFeature = tool === 'select' && (nodeModifier || !isLabelFeature(target))
+    ? (selected.length > 1 ? selected.map(featureById) : [f]).find(
+        (g) => g && ['line', 'polygon'].includes(g.geometry) && editable(g) &&
+          !g.extensions?.svgSource && !editingPlatformAxis(g) && nodeAt(g),
+      )
+    : null;
+  // Modifier presses on existing selected-object nodes belong to the nodes.
+  // A Ctrl press on a segment can still insert a node.
+  if (nodeFeature) {
     const id = nodeAt(nodeFeature);
-    if (id && (!insertingNode || nodeSet.has(id))) {
+    if (id) {
       const beforeNodes = [...nodeSet];
-      const ids = nodeSet.has(id) ? [...nodeSet] : add ? [...nodeSet, id] : [id];
+      const addNode = nodeModifier || add;
+      const ids = nodeSet.has(id) ? beforeNodes : addNode ? [...beforeNodes, id] : [id];
       markNodes(nodeFeature, ids);
       clickContext = {
         ...clickContext,
+        add: addNode,
         nodePending: true,
         beforeNodes,
         nodeId: id,
@@ -5219,10 +5358,6 @@ map.addEventListener('pointerdown', (e) => {
   // available when the clicked line is already selected.
   if ((add || insertingNode) && target && editable(target) && !isLabelFeature(target) &&
       !selected.includes(target.id) && !selectedPathCapture) {
-    if(insertingNode){
-      const gesture=pathGestureCandidateAt(q,e,{forceInsert:true});
-      if(gesture){beginPathGesture(gesture,q,e);return;}
-    }
     clickContext = { ...clickContext, objectPending: true, beforeSelection: [...selected] };
     selected = [...selected, target.id];
     markNodes(null, []);
@@ -5247,7 +5382,9 @@ map.addEventListener('pointerdown', (e) => {
   const areaInterior = target?.geometry === 'polygon' && !editingPlatformAxis(target) && nearestOnLine(target, q)?.d > 12 / scale();
   const multiObjectDrag = !insertingNode && !!target && selected.includes(target.id) &&
     (touchTools.move && (target.geometry !== 'polygon' || areaInterior) || selected.length > 1 && (areaInterior || shiftGroupMove || (e.shiftKey && target.geometry !== 'polygon')));
-  const lineDrag = isLabelFeature(target) || multiObjectDrag || touchTools.add || (!insertingNode && e.shiftKey && lineModifier !== 'shift')
+  const lineDrag = isLabelFeature(target) || multiObjectDrag || touchTools.add ||
+    (insertingNode && target && !selected.includes(target.id)) ||
+    (!insertingNode && e.shiftKey && lineModifier !== 'shift')
     ? null : selectedPathCapture ? selectedLineGesture : pathGestureCandidateAt(q, e, { forceInsert: e.ctrlKey || e.metaKey });
   if (lineDrag) {
     beginPathGesture(lineDrag,q,e);
@@ -5309,6 +5446,12 @@ map.addEventListener('pointerdown', (e) => {
   active = target.category;
   render();
   panels();
+});
+map.addEventListener('mousedown', (e) => {
+  // Pointer events carry no mouse click count. The matching mouse event
+  // identifies the second press before the captured release places a node.
+  if (e.button === 0 && e.detail > 1 && drag?.type === 'freehand')
+    drag.repeatedClick = true;
 });
 map.addEventListener('click', (e) => {
   if (e.button !== 0) return;
@@ -5519,11 +5662,15 @@ map.addEventListener('pointermove', (e) => {
     scheduleRender();
     return;
   }
-  const movingSelectedNodes = drag?.type === 'node' && drag.ids?.length > 1 &&
-    modifierDown(settings(project).drawSnapModifier);
-  if(ctrlDown&&drag&&!drag.moved&&!drag.insertedByLineDrag&&!movingSelectedNodes&&['node','objects','pathMovePending'].includes(drag.type)){
-    const previous=drag,gesture=pathGestureCandidateAt(previous.start,e,{forceInsert:true});
-    if(gesture){beginPathGesture(gesture,previous.start,e);drag.before=previous.before;drag.snapRevision=previous.snapRevision;}
+  if (ctrlDown && clickContext?.wasSelected && drag && !drag.moved &&
+      ['objects', 'pathMovePending'].includes(drag.type)) {
+    const previous = drag;
+    const gesture = pathGestureCandidateAt(previous.start, e, { forceInsert: true });
+    if (gesture) {
+      beginPathGesture(gesture, previous.start, e);
+      drag.before = previous.before;
+      drag.snapRevision = previous.snapRevision;
+    }
   }
   if (orthogonalDirectionPicking) {
     orthogonalGuide = nearestOrthogonalGuide(q);
@@ -5728,7 +5875,7 @@ map.addEventListener('pointermove', (e) => {
       if (liveSmartPreview && frameDue)
         for (const id of drag.smartSourceIds || []) {
           const source = featureById(id);
-          if (source) reflowSmartRoadMembers(project, source, smartReflowContext(source, { skipDedupe: true }));
+          if (source) reflowDraggedSmartRoad(source, true);
         }
       snapHit = snapped;
       drag.moved = true;
@@ -5763,7 +5910,7 @@ map.addEventListener('pointermove', (e) => {
     if (liveSmartPreview && frameDue)
       for (const id of drag.smartSourceIds || []) {
         const source = featureById(id);
-        if (source) reflowSmartRoadMembers(project, source, smartReflowContext(source, { skipDedupe: true }));
+        if (source) reflowDraggedSmartRoad(source, true);
       }
     drag.moved = true;
     snapHit = drag.snap;
@@ -5779,7 +5926,10 @@ map.addEventListener('pointermove', (e) => {
     scheduleRender();
   }
 });
-map.addEventListener('pointerleave', () => { cursorOnMap = false; });
+map.addEventListener('pointerleave', () => {
+  cursorOnMap = false;
+  $('overlay').querySelector('[data-drawing-metrics]')?.remove();
+});
 function endDrag() {
   const movedCamera = drag?.type === 'pan' && drag.moved;
   let committedObjects = false;
@@ -5822,7 +5972,7 @@ function endDrag() {
         const hadNodes = nodeSet.size > 0;
         markNodes(null, []);
         const target = d.targetId ? featureById(d.targetId) : hit(d.start);
-        if (!target && !hadNodes) selected = [];
+        if (!target && (!hadNodes || measuringObjects)) selected = [];
         else if (target && !selected.includes(target.id)) {
           selected = [target.id];
           active = target.category;
@@ -5843,7 +5993,7 @@ function endDrag() {
       };
       const scopeAnchor = featureById(d.targetId) || selected.map(featureById).find(Boolean);
       if (!d.add) selectedRelations = [];
-      const ids = selectWithinRegion(box, d.freeform ? d.points : boxRegion(box), scopeAnchor);
+      const ids = selectObjects(scopeAnchor, box, d.freeform ? d.points : boxRegion(box));
       selected = [...new Set([...(d.add ? d.before : []), ...ids])];
       selectedSpan = null;
       suppressClick = true;
@@ -5901,6 +6051,8 @@ function endDrag() {
         draggedEndpointAtEnd = f?.nodes?.at(-1) === drag.id;
       if (drag.snap && (drag.ids || []).length <= 1) {
         const target = commitSnap(project, drag.snap, f);
+        if (draggedEndpointAtStart || draggedEndpointAtEnd)
+          bindSmartMemberEndpoint(project, f, drag.id, target.smartMemberAttachment);
         sharedSnap = !!target.id;
         if (target.id && target.id !== drag.id) {
           const replacement = new Map([[drag.id, target.id]]);
@@ -5924,7 +6076,7 @@ function endDrag() {
       for (const id of drag.smartSourceIds || []) {
         const source = featureById(id);
         if (source) {
-          reflowSmartRoadMembers(project, source, smartReflowContext(source));
+          reflowDraggedSmartRoad(source);
           connectSmartRoadCrossings(project, source, roadCrossingContext(source));
         }
       }
@@ -5983,7 +6135,7 @@ map.addEventListener('pointerup', (event) => {
     // stroke. Activate during movement, or when a large final move was missed.
     if (stroke.moved || Math.hypot(q.x - stroke.start.x, q.y - stroke.start.y) * stroke.scale >= 16)
       finishFreehand(stroke, q);
-    else appendDraftPoint(q);
+    else if (!stroke.repeatedClick) appendDraftPoint(q);
     drawingPointerCommitted = true;
     return;
   }
@@ -6111,6 +6263,14 @@ function finish(closeArea = false) {
       const first = f.nodes[0],
         last = f.nodes.at(-1);
       remapNodes(f, new Map([[last, first]]));
+    }
+    if (f.geometry === 'line') {
+      if (!continuing || continuing.atStart) {
+        const point = continuing ? points.at(-1) : points[0];
+        bindSmartMemberEndpoint(project, f, f.nodes[0], point?.smartMemberAttachment);
+      }
+      if (!continuing?.atStart)
+        bindSmartMemberEndpoint(project, f, f.nodes.at(-1), points.at(-1)?.smartMemberAttachment);
     }
     connectedNewRoad(f);
     if(isAdministrativeBoundary(f,project)) {
@@ -6278,6 +6438,15 @@ function chooseLayer(id, action) {
     dirty=true;fillUI?.onLayerChange();panels();render();return;
   }
   if (!action && layerPicker?.restyleCategory?.(id)) return;
+  if (action === 'favorite') {
+    edit(() => {
+      const favorites = favoriteLayers(settings(project).favorites);
+      if (favorites.has(id)) favorites.delete(id);
+      else favorites.add(id);
+      project.extensions.display = { ...project.extensions.display, favorites: [...favorites] };
+    }, '设为常用');
+    return;
+  }
   if (['opacity', 'visible', 'view'].includes(action)) refreshedReferenceProject = null;
   if (action === 'opacity') {
     const anchor = id.startsWith('group:')
@@ -6365,14 +6534,6 @@ function chooseLayer(id, action) {
       markNodes(null, []);
     }
     cancelClick();
-    if (action === 'favorite') {
-      edit(() => {
-        const favorites = new Set(settings(project).favorites || COMMON_TYPES);
-        favorites.has(id) ? favorites.delete(id) : favorites.add(id);
-        project.extensions.display = { ...project.extensions.display, favorites: [...favorites] };
-      });
-      return;
-    }
     if (action === 'visible') {
       hidden.has(id) ? hidden.delete(id) : hidden.add(id);
       selected = selected.filter((fid) => visible(featureById(fid)));
@@ -6448,9 +6609,72 @@ function choosePlanetLayer(key, action, anchor = null) {
   render();
   panels();
 }
+function referenceForLayer(id) {
+  return isPlanet(project) ? planetAtlas(project).references[id] : project.references.find(reference => reference.id === id);
+}
+function renameLayerReference(reference, name) {
+  if (!name || name === reference.name) return;
+  if (isPlanet(project)) return planetUI.renameReference(reference.id, name);
+  const family = project.extensions.planetOrigin && referenceFamilyId(reference);
+  edit(() => {
+    for (const item of project.references)
+      if (item === reference || family && referenceFamilyId(item) === family) item.name = name;
+  }, '重命名图片', { rasterReferenceOnly: true });
+}
+function moveLayerReferences(source, target, after) {
+  const geographic = isPlanet(project), atlas = geographic && planetAtlas(project);
+  const order = geographic ? atlas.referenceOrder : project.references.map(reference => reference.id).reverse();
+  const records = geographic ? atlas.references : Object.fromEntries(project.references.map(reference => [reference.id, reference]));
+  const family = geographic || project.extensions.planetOrigin
+    ? id => records[id] ? referenceFamilyId(records[id]) : id : undefined;
+  const next = moveReferenceLayers(order, source, target, after, family);
+  if (next === order) return;
+  edit(() => {
+    if (atlas) atlas.referenceOrder = next;
+    else project.references.splice(0, project.references.length, ...next.reverse().map(id => records[id]));
+  }, '调整图片顺序', geographic ? undefined : { rasterReferenceOnly: true });
+}
+$('layerList').addEventListener('dblclick', event => {
+  const label = event.target.closest('[data-reference-layer] > .layer-name');
+  if (!label || label.tagName !== 'SPAN') return;
+  const { referenceLayer: id } = label.parentElement.dataset;
+  const reference = referenceForLayer(id);
+  if (!reference) return;
+  event.preventDefault();
+  if (referenceSelection !== id || transformOpen) selectReference(id);
+  const current = $('layerList').querySelector(`[data-reference-layer="${CSS.escape(id)}"] > .layer-name`);
+  if (current?.tagName !== 'SPAN') return;
+  const owner = project;
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.className = 'layer-name reference-layer-name-editor';
+  field.dataset.noTranslate = '';
+  field.title = current.title;
+  field.setAttribute('aria-label', t('名称'));
+  field.value = reference.name || reference.fileName || current.textContent;
+  const original = field.value.trim();
+  let cancelled = false;
+  field.addEventListener('keydown', event => {
+    if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelled = event.key === 'Escape';
+    field.blur();
+  });
+  field.addEventListener('blur', () => {
+    field.replaceWith(current);
+    if (!cancelled && owner === project && field.value.trim() !== original) {
+      const selectedReference = referenceForLayer(id);
+      if (selectedReference) renameLayerReference(selectedReference, field.value.trim());
+    }
+  }, { once: true });
+  current.replaceWith(field);
+  field.focus({ preventScroll: true });
+  field.select();
+});
 $('layerList').onpointerdown = (e) => {
   if (mobile && (e.pointerType === 'touch' || e.target.closest('[data-layer-style],[data-category-style]') || mobileLayerTarget)) return;
-  if (e.button !== 0 || e.target.matches('.layer-index')) return;
+  if (e.button !== 0 || e.target.matches('input')) return;
   const planetReference = e.target.closest('[data-planet-reference]');
   if (planetReference) {
     const action = e.target.closest('[data-action]')?.dataset.action;
@@ -6458,7 +6682,7 @@ $('layerList').onpointerdown = (e) => {
     if (action === 'edit') {
       e.preventDefault();
       document.activeElement?.blur();
-      planetUI?.selectReference?.(key || planetReference.dataset.planetReference);
+      planetUI?.selectReference?.(key || planetReference.dataset.planetReference, { transform: true });
       return;
     }
     if (action === 'remove') {
@@ -6479,14 +6703,6 @@ $('layerList').onpointerdown = (e) => {
     e.preventDefault();
     document.activeElement?.blur();
     choosePlanetLayer(planetGroup.dataset.planetKey, planetGroup.dataset.action, planetGroup);
-    return;
-  }
-  const expand = e.target.closest('[data-expand]');
-  if (expand) {
-    e.preventDefault();
-    const group = expand.dataset.expand;
-    expandedGroups.has(group) ? expandedGroups.delete(group) : expandedGroups.add(group);
-    panels();
     return;
   }
   const groupButton = e.target.closest('[data-group][data-action]');
@@ -6516,7 +6732,7 @@ $('layerList').onpointerdown = (e) => {
 };
 $('layerList').onclick = (e) => {
   if (mobileLayerAction(e)) return;
-  if (e.target.matches('.layer-index')) return;
+  if (e.target.matches('input')) return;
   const touch = mobile && (e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents);
   const activate = e.detail === 0 || touch;
   if (touch && document.activeElement === $('layerSearch')) document.activeElement.blur();
@@ -6524,11 +6740,12 @@ $('layerList').onclick = (e) => {
   if (planetReference) {
     const action = e.target.closest('[data-action]')?.dataset.action;
     const key = e.target.closest('[data-planet-key]')?.dataset.planetKey;
-    if (action === 'edit' && activate) planetUI?.selectReference?.(key || planetReference.dataset.planetReference);
+    if (action === 'edit' && activate) planetUI?.selectReference?.(key || planetReference.dataset.planetReference, { transform: true });
     else if (action === 'remove' && activate) planetUI?.removeReference?.(key || planetReference.dataset.planetReference);
     else if (action && key && activate)
       choosePlanetLayer(key, action, e.target.closest('[data-action]'));
-    else if (e.detail !== 0 && !e.target.closest('[data-action]'))
+    else if (e.detail !== 0 && !e.target.closest('[data-action]') &&
+        (referenceSelection !== planetReference.dataset.planetReference || transformOpen))
       planetUI?.selectReference?.(planetReference.dataset.planetReference);
     return;
   }
@@ -6541,19 +6758,20 @@ $('layerList').onclick = (e) => {
       choosePlanetLayer(planetGroup.dataset.planetKey, planetGroup.dataset.action, planetGroup);
     return;
   }
+  const expand = e.target.closest('[data-expand]');
+  if (expand) {
+    const group = expand.dataset.expand;
+    if (expandedGroups.has(group)) expandedGroups.delete(group);
+    else expandedGroups.add(group);
+    panels();
+    return;
+  }
   if (!activate) {
     const referenceRow = e.target.closest('[data-reference-layer]');
     if (referenceRow && !e.target.closest('[data-action]'))
       chooseLayer(referenceLayerKey(referenceRow.dataset.referenceLayer));
     const row = e.target.closest('[data-category]');
     if (row && !e.target.closest('[data-action]')) chooseLayer(row.dataset.category);
-    return;
-  }
-  const expand = e.target.closest('[data-expand]');
-  if (expand) {
-    const g = expand.dataset.expand;
-    expandedGroups.has(g) ? expandedGroups.delete(g) : expandedGroups.add(g);
-    panels();
     return;
   }
   const groupButton = e.target.closest('[data-group][data-action]');
@@ -6640,7 +6858,7 @@ function replayLocalHistory(redo, stack) {
   } else {
     options = applyHistoryPoint(entry, redo);
   }
-  if (!entry.name && !entry.references)
+  if (!entry.name && !entry.references && !sketchUI?.active())
     setTool('select', false, { deferRender: true, preserveFill: !!fillUI?.isOpen(), railway: !!railwayUI?.isActive() });
   changed(undefined, { ...options, replaying: true });
   destination.push(source.pop());
@@ -6669,7 +6887,7 @@ function stepHistory(redo, preserveEngineering = false) {
         } else project[target.field] = redo ? target.after : target.before;
         (redo ? history : future).push(stack.pop());
         const refreshInspector = tool !== 'select' || !!nodeSet.size || !!referenceSelection;
-        if (!preserveEngineering && (target.point || (target.field === 'extent' && refreshInspector)))
+        if (!preserveEngineering && !sketchUI?.active() && (target.point || (target.field === 'extent' && refreshInspector)))
           setTool('select', false, { deferRender: true, preserveFill: !!fillUI?.isOpen(), railway: !!railwayUI?.isActive() });
         changed(undefined, { ...options, replaying: true, refreshInspector });
         if (start) (window.__ofmpHistoryTiming ||= []).push({ started: start, mode: 'delta',
@@ -6693,7 +6911,8 @@ function stepHistory(redo, preserveEngineering = false) {
         .map(key => [key, project.extensions[key]]);
       const realRailway = project.extensions?.display?.smoothRealRailway, defaults = project.defaults;
       const affected = [...patch.changed.values()];
-      forgetNodeWindows(project, affected.map(item => item.before).filter(Boolean));
+      const removedNodes = [...patch.nodes].filter(([, point]) => point === undefined).map(([id]) => id);
+      forgetNodeWindows(project, affected.map(item => item.before).filter(Boolean), removedNodes);
       historyCodec.applyTransition(project, patch);
       const restored = project;
       (redo ? history : future).push(currentRef);
@@ -6731,7 +6950,8 @@ function stepHistory(redo, preserveEngineering = false) {
       nodeSelection = null;
       continuing = null;
       const refreshInspector = tool !== 'select' || !!nodeSet.size || !!referenceSelection;
-      if (!preserveEngineering) setTool('select', false, { deferRender: true,preserveFill:!!fillUI?.isOpen(), railway:!!railwayUI?.isActive() });
+      if (!preserveEngineering && !sketchUI?.active())
+        setTool('select', false, { deferRender: true,preserveFill:!!fillUI?.isOpen(), railway:!!railwayUI?.isActive() });
       const partialIndex = !patch.extKeys.size && !patch.styleContextChanged && !Object.hasOwn(patch.fields, 'styles');
       const unchangedRoads = partialIndex && !patch.nodes.size && affected.every(({ before, after }) =>
         before?.geometry !== 'line' && after?.geometry !== 'line');
@@ -6806,7 +7026,7 @@ $('resize').onclick = () => {
 };
 async function saveFile(name, data, type = 'application/json') {
   if (window.desktop) return window.desktop.save(name, data);
-  const dataType = /^data:([^;]+);base64,/.exec(data);
+  const dataType = typeof data === 'string' && /^data:([^;]+);base64,/.exec(data);
   const blob = dataType
     ? new Blob([dataURLBytes(data)], { type: dataType[1] })
     : new Blob([data], { type });
@@ -7031,6 +7251,7 @@ $('fileOsm').onchange = async (e) => {
   e.target.value = '';
 };
 const importer = installImport({
+  planetAnchor: placement => planetUI.imageImportAnchor(placement),
   importTerrain: (name, data, importImage) => terrainImport(() => project, () => view, edit, notify, name, data, importImage),
   importProject: (file) =>
     importProjectFile(file, {
@@ -7262,7 +7483,7 @@ $('export').onclick = () => {
 function updateExportFormatOptions() {
   const format = $('exportFormat').value;
   const osm = format === 'osm';
-  $('exportImageQuality').disabled = osm || !['jpeg', 'webp', 'pdf'].includes(format);
+  $('exportImageQuality').disabled = osm || !['jpeg', 'webp'].includes(format);
   if (exportGalleryButton) exportGalleryButton.disabled = exportingMap || osm || !['png', 'jpeg', 'webp'].includes(format);
   for (const id of ['exportMapMode', 'exportZoom', 'exportWidth', 'exportImageQuality'])
     $(id).closest('label').hidden = osm;
@@ -7327,7 +7548,8 @@ async function exportMap(gallery) {
       const extent = region ? { width: region.box.w, height: region.box.h } : project.extent;
       const { width, height } = exportDimensions($('exportWidth').value, extent);
       const quality = Number($('exportImageQuality').value) / 100;
-      if (!Number.isFinite(quality) || quality < .5 || quality > 1) throw Error('图片质量应为 50–100');
+      if (['jpeg', 'webp'].includes(format) && (!Number.isFinite(quality) || quality < .5 || quality > 1))
+        throw Error('图片质量应为 50–100');
       const {mode,options}=exportDialogController.value();
       await update(15, '渲染导出地图');
       const mapProject = region ? await planetUI.prepareMapExport(region, update) : project;
@@ -7337,23 +7559,38 @@ async function exportMap(gallery) {
           if (Object.hasOwn(options.layers, source)) options.layers['reference:' + ref.id] = options.layers[source];
         }
       }
-      const svg = renderExportMap(mapProject,width,mode,options,{editableLayers:format === 'svg'});
+      const svg = renderExportMap(mapProject, width, mode, options, {
+        groupLayers: format === 'svg',
+        vectorClips: format === 'pdf',
+      });
       await update(60, '编码并保存文件');
       let ok;
       if (format === 'svg') ok = await saveFile(exportName + '.svg', svg, 'image/svg+xml');
-      else {
-        const svgURL = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-        let image;
-        try { image = await imageFrom(svgURL); }
-        finally { URL.revokeObjectURL(svgURL); }
+      else if (format === 'pdf') {
+        const page = pdfExportPage(svg, width, height);
+        ok = window.desktop?.exportVectorPDF
+          ? await window.desktop.exportVectorPDF(exportName + '.pdf', page)
+          : await printPDFInBrowser(page);
+      } else if (format === 'png') {
+        const bytes = await encodeMapPNG(svg, width, height, {
+          background: mode === 'line' ? options.background : canvasColor(mapProject),
+          tileWidth: mobile ? 4096 : 12288,
+          onBand: (fraction) => update(60 + 35 * fraction, '编码并保存文件'),
+        });
+        const name = exportName + '.png';
+        if (gallery && !window.desktop?.saveToGallery) throw Error('当前环境不支持保存到系统相册');
+        ok = gallery ? await window.desktop.saveToGallery(name, bytesDataURL(bytes, 'image/png'))
+          : await saveFile(name, mobile ? bytesDataURL(bytes, 'image/png') : bytes, 'image/png');
+      } else {
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        const context = canvas.getContext('2d');
+        const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) throw Error('当前环境无法创建此尺寸的画布');
-        context.fillStyle = mode==='line'?options.background:canvasColor(project);
-        context.fillRect(0, 0, width, height);
-        context.drawImage(image, 0, 0);
+        await renderRasterTiles(svg, width, height, (tile, _, x, y) => context.drawImage(tile, x, y), {
+          background: mode === 'line' ? options.background : canvasColor(mapProject),
+        });
+        if (context.isContextLost?.()) throw Error('当前环境无法创建此尺寸的画布');
         if (format === 'tiff') {
           const body = region?.projection;
           const model = body && planetExtent(body);
@@ -7366,11 +7603,6 @@ async function exportMap(gallery) {
           } : null;
           const bytes = createTIFF(context.getImageData(0,0,width,height).data, width, height, extent, georeference);
           ok = await saveFile(exportName + '.tif', bytesDataURL(bytes, 'image/tiff'));
-        } else if (format === 'pdf') {
-          const jpeg = canvas.toDataURL('image/jpeg', quality);
-          if (jpeg === 'data:,') throw Error('当前环境无法编码此尺寸的图片');
-          const bytes = createRasterPDF(dataURLBytes(jpeg), width, height);
-          ok = await saveFile(exportName + '.pdf', bytesDataURL(bytes, 'application/pdf'));
         } else {
           const mime = `image/${format}`, extension = format === 'jpeg' ? 'jpg' : format;
           const data = canvas.toDataURL(mime, quality);
@@ -7383,7 +7615,7 @@ async function exportMap(gallery) {
       }
       if (ok) {
         $('exportDialog').close();
-        notify(gallery ? '图片已保存到相册' : '地图已导出');
+        if (ok !== 'print') notify(gallery ? '图片已保存到相册' : '地图已导出');
       } else if (gallery) notify('未获得保存到相册的权限');
     });
   } catch (error) {
@@ -7400,7 +7632,9 @@ window.addEventListener('wheel', cancelModifierNodeAction, true);
 window.addEventListener('keyup', (e) => {
   if (pendingModifierNodeAction?.key === e.key) {
     const pending = pendingModifierNodeAction;
-    const shortTap = performance.now() - pending.startedAt <= modifierTapLimitMs;
+    // A previous edit can delay keyup delivery without extending the key press.
+    const duration = e.timeStamp - pending.startedAt;
+    const shortTap = duration >= 0 && duration <= modifierTapLimitMs;
     cancelModifierNodeAction();
     const config = settings(project);
     const binding = pending.action === 'insert'
@@ -7434,8 +7668,8 @@ window.addEventListener('blur', () => {
 window.addEventListener('keydown', (event) => {
   if (event.isComposing || !['Enter', 'Escape'].includes(event.key) ||
       document.querySelector('dialog[open]')) return;
-  const field = event.target.closest?.('.inspector :is(input, textarea, select, [contenteditable="true"])');
-  if (!field || (field !== document.activeElement && !field.contains(document.activeElement))) return;
+  const field = event.target.closest?.('input, textarea, select, [contenteditable="true"]');
+  if (!field?.closest('.inspector') || (field !== document.activeElement && !field.contains(document.activeElement))) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   field.blur();
@@ -7451,20 +7685,18 @@ window.addEventListener('keydown', (e) => {
     cancelModifierNodeAction();
   if (soloModifier && tapAction && !e.repeat) {
     cancelModifierNodeAction();
-    if (cursorOnMap && tool === 'select' && !drag && !(railwayUI?.isActive()&&railwayUI.mode()==='turnout') &&
+    if (cursorOnMap && tool === 'select' && !drag && !sketchUI?.active() &&
+        !(railwayUI?.isActive()&&railwayUI.mode()==='turnout') &&
         !e.altKey && !e.metaKey &&
         !(e.key === 'Control' ? e.shiftKey : e.ctrlKey) &&
         !e.target.closest('input, textarea, select, [contenteditable="true"]') &&
         !document.querySelector('dialog[open]')) {
-      const pending = { key: e.key, action: tapAction,
-        startedAt: performance.now(),
-        target: tapAction === 'insert' && cursorWorld ? nearestModifierNodeTarget('insert', cursorWorld) : null };
-      pending.timer = setTimeout(() => {
-        if (pendingModifierNodeAction !== pending) return;
-        cancelModifierNodeAction();
-        if (pending.action === 'insert') scheduleRender();
-      }, modifierTapLimitMs);
-      pendingModifierNodeAction = pending;
+      pendingModifierNodeAction = {
+        key: e.key,
+        action: tapAction,
+        startedAt: e.timeStamp,
+        target: tapAction === 'insert' && cursorWorld ? nearestModifierNodeTarget('insert', cursorWorld) : null,
+      };
     }
   }
   shiftDown = e.shiftKey;
@@ -7493,7 +7725,8 @@ window.addEventListener('keydown', (e) => {
     }
     if (railwayUI.handleKey(e, config.shortcuts)) return;
   }
-  if (dialog || e.target.closest('.popup-menu')) return;
+  if (dialog || e.target.closest('.popup-menu') && !key('measureObjects')) return;
+  if (sketchUI?.handleKey(e, config.shortcuts, input)) return;
   if (advanced?.toolKey(e, config.shortcuts)) return;
   if (tool === 'measure' && !input &&
       (key('undoNode') || key('undo')) && measurement?.points.length) {
@@ -7558,6 +7791,13 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (input) return;
+  if (key('delete') && isPlanet(project) && !planetUI?.isEditing()) {
+    if (referenceSelection && !e.target.closest('[contenteditable="true"]')) {
+      e.preventDefault();
+      if (!e.repeat) runCommand('deleteFeature');
+    }
+    return;
+  }
   if (orthogonalDrawing && ['line', 'polygon'].includes(tool) &&
       matchesKey(e, config.directionModifier) && !e.repeat) {
     e.preventDefault();
@@ -7807,6 +8047,7 @@ new ResizeObserver(() => {
 window.addEventListener('beforeunload', () => {
   advanced?.flush();
   assetURLs.clear();
+  rasterDetails.clear();
   tileCache.invalidate();
   geometryPreview = null;
   if (dirty && !window.desktop) {
@@ -7869,14 +8110,17 @@ function beginAdministrativeDrawing(place) {
   selected=[];
   render();panels();
 }
-function selectWithinRegion(box, region, anchor, wholeCanvas = false) {
+function selectObjects(anchor, box, region) {
   const config = settings(project), layer = anchor?.category || active;
-  const group = selectionGroup(anchor, layer), z = osmZoom(zoomLevels.layoutScale);
-  const candidates = tileCache.querySource(project, revision, zoomLevels.layoutScale, box, visible)
+  const group = selectionGroup(anchor, layer);
+  // Selection uses project geometry, including objects omitted by the current display zoom.
+  if (box) tileCache.ensureSourceIndex(project, revision);
+  const candidates = (box ? tileCache.sourceCandidates(box) : project.features)
     .filter(f => editable(f) &&
       (!(config.boxSameLayer || config.boxSameSublayer) || selectionGroup(f, f.category) === group) &&
-      (!config.boxSameSublayer || f.category === layer) &&
-      (wholeCanvas || !isLabelFeature(f) || paintClass(f, project, z) !== 'marker' || hasRenderedLabel($('scene'), f.id)));
+      (!config.boxSameSublayer || f.category === layer));
+  if (!region) return candidates.map(f => f.id);
+  const z = osmZoom(zoomLevels.layoutScale);
   const water = waterSurfaceLayout(project, candidates, z);
   const fullyInside = config.boxFullyInside;
   return candidates.filter(f => {
@@ -7888,6 +8132,8 @@ function selectWithinRegion(box, region, anchor, wholeCanvas = false) {
   }).map(f => f.id);
 }
 function commandEnabled(action) {
+  if (sketchUI?.handlesCommand(action)) return sketchUI.commandEnabled(action);
+  if (action === 'importTerrain') return !!window.desktop?.decodeGeoTIFF;
   if (action === 'exportTerrain') return !!project.extensions.terrainSources?.length;
   if (isPlanet(project) && !planetUI?.isEditing?.()) {
     if (planetOverviewUnavailable.has(action)) return false;
@@ -7924,15 +8170,17 @@ const planetOverviewUnavailable = new Set([
   'insertNode', 'hole', 'snap', 'hideLayer', 'lockLayer', 'layerOpacity', 'viewOnly',
   'labels',
   'simplify', 'smooth', 'boolean', 'joinRoad', 'connector', 'roundabout', 'railwayDouble',
-  'railwayTurnout', 'railwayPlatform', 'engineering', 'fill', 'check', 'inspector', 'relations',
+  'railwayTurnout', 'railwayPlatform', 'engineering', 'sketch', 'fill', 'check', 'inspector', 'relations',
   'interface:showShortcutHints', 'interface:showLayerBadge', 'interface:showMapCaption',
   'interface:showDrawingToolbar',
 ]);
 function runCommand(action) {
+  if (sketchUI?.handlesCommand(action)) return sketchUI.selectionCommand(action);
   if (mobile && action === 'import') return openAndroidImport();
   if (mobile && ['shortcuts', 'interface:showShortcutHints'].includes(action)) return;
   if (action === 'importOsm') return importOsmData();
   if (action === 'importOfmp') return importOfmpProject();
+  if (action === 'importTerrain') return window.desktop?.decodeGeoTIFF && importer.chooseTerrain();
   if (action === 'exportTerrain') return terrainExport(project, saveFile);
   if (isPlanet(project) && !planetUI?.isEditing?.() && planetOverviewUnavailable.has(action) &&
       !(mobile && ['paste', 'pasteInPlace'].includes(action) && nodeClipboard?.format === 'ofmp-image-clipboard')) return;
@@ -7990,7 +8238,9 @@ function runCommand(action) {
   if(action==='insertNode')return setTool('insert',false,{preserveSelection:true});
   if(action==='fill')return $('fillTool').click();
   if(action==='engineering')return engineeringUI?.begin();
+  if(action==='sketch')return sketchUI?.begin();
   if(action==='measure')return toggleMeasurement();
+  if(action==='measureObjects')return toggleObjectMeasurement();
   if(action==='railwayDouble')return railwayUI?.begin('double');
   if(action==='railwayTurnout')return railwayUI?.reverseTurnout() || railwayUI?.begin('turnout');
   if(action==='railwayPlatform')return railwayUI?.begin('platform');
@@ -8006,8 +8256,7 @@ function runCommand(action) {
     const anchor = selected.map(featureById).find(Boolean);
     setTool('select', false, { preserveSelection: true });
     selectedRelations = [];
-    const box = { x: 0, y: 0, x2: project.extent.width, y2: project.extent.height };
-    selected = selectWithinRegion(box, boxRegion(box), anchor, true);
+    selected = selectObjects(anchor);
     selectedSpan = null;
     markNodes(null, []);
     render();
@@ -8047,9 +8296,8 @@ function runCommand(action) {
     }
     if (isPlanet(project) && planetUI?.referenceTransformEnabled?.()) {
       transformOpen = true;
-      sidebars.setPlanetReferenceEditing?.(true);
-      panels();
       render();
+      panels();
       return;
     }
     if (!selected.length && !referenceSelection) return notify('请先选择可编辑对象或底图');
@@ -8295,6 +8543,7 @@ map.addEventListener('contextmenu', (e) => {
     selectReference(reference.id);
     return showMenu([{label:'裁剪图片…',disabled:reference.kind==='vector'||!!reference.svgMarkup||!!reference.projectionMesh,action:()=>runCommand('cropImage')},
       {label:'编辑图片',action:()=>selectReference(reference.id, { transform: true })},
+      objectMeasurementMenuItem(),
       {label:'删除图片',action:()=>runCommand('deleteFeature')}],e.clientX,e.clientY);
   }
   if (target && !selected.includes(target.id)) {
@@ -8314,6 +8563,7 @@ map.addEventListener('contextmenu', (e) => {
           : []),
         ...arrangeContextMenu([
           {label:'插入节点',disabled:!nearestModifierNodeTarget('insert',q),action:()=>insertNodeAt(q)},
+          objectMeasurementMenuItem(),
           { label: '粘贴到当前图层', shortcut: 'Ctrl+V', action: () => nodeClipboardAction('v') },
           { label: '原位粘贴', shortcut: 'Ctrl+Alt+V', action: () => nodeClipboardAction('v', true) },
           { separator: true },
@@ -8326,7 +8576,12 @@ map.addEventListener('contextmenu', (e) => {
       e.clientY,
     );
   const f = target || featureById(selected[0]);
-  if (!f || !editable(f)) return;
+  if (!f) return;
+  if (!editable(f)) {
+    render();
+    panels();
+    return showMenu([objectMeasurementMenuItem()], e.clientX, e.clientY);
+  }
   active = f.category;
   nodeSelection = f.extensions?.svgSource ? null : nodeWindow(project, f).nearest(q, NODE_HIT_RADIUS_PX / scale())?.id || null;
   if (nodeSelection && !nodeSet.has(nodeSelection)) markNodes(f, [nodeSelection]);
@@ -8335,6 +8590,7 @@ map.addEventListener('contextmenu', (e) => {
   const items = [
     ...multipolygonContextItems(),
     {label:'自由变换…',action:()=>runCommand('freeTransform')},
+    objectMeasurementMenuItem(),
     ...(f.category === 'svg_text'
       ? [{ label: '转换为地名', action: () => edit(() => transferObjects(project, [f], 'label_suburb')) }]
       : []),
@@ -8529,6 +8785,7 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   selectionTools?.cancel();
   smartRoadUI?.close();
   if (engineeringUI?.isActive()) engineeringUI.close();
+  sketchUI?.close(false);
   await advanced?.flush();
   markNodes(null, []);
   selectedRelations = [];
@@ -8536,6 +8793,7 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   // previews for the new project prevents two large SVG scenes from coexisting
   // during an open operation.
   assetURLs.clear();
+  rasterDetails.clear();
   renderedReferences = null;
   vectorPreviewJobs.clear();
   vectorPreviewFailures.clear();
@@ -8552,6 +8810,7 @@ async function loadProject(data, { keepPlanetEdit = false, deferWelcome = false,
   upgradeSVGText(p);
   await migrateLegacyEmbeddedImages(p,{materialize:(reference,data)=>planetUI.materializeLocalSVG(reference,data)});
   project = p;
+  stopObjectMeasurement();
   planetFileName = diskName;
   if (mobile) {
     layerQuery = $('layerSearch').value = '';
@@ -8911,7 +9170,8 @@ function updateOperationHint() {
     return;
   }
   if (!$('hint')) return;
-  const contextOverride = railwayUI?.isActive() ? railwayUI.hint() : roadJunctionUI?.isActive() ? roadJunctionUI.hint() :
+  const contextOverride = sketchUI?.active() ? sketchUI.hint() :
+    railwayUI?.isActive() ? railwayUI.hint() : roadJunctionUI?.isActive() ? roadJunctionUI.hint() :
     engineeringUI?.isActive() && !['line', 'polygon', 'point'].includes(tool)
       ? engineeringUI.hint() : smartRoadUI?.isActive() ? smartRoadUI.hint() : '';
   const config = settings(project);
@@ -9081,6 +9341,7 @@ $('layerList').addEventListener('change', (event) => {
   edit(() => swapLayerIndex(project, id, Number(event.target.value)));
 });
 installLayerReorder($('layerList'), () => project, edit);
+installReferenceReorder($('layerList'), moveLayerReferences);
 $('layerList').addEventListener(
   'click',
   (event) => {
@@ -9144,6 +9405,57 @@ function refreshEngineeringOverlay() {
       snapLayer.setAttribute(key, value);
   }
 }
+sketchUI = installSketchTool({
+  map, canvas: $('sketchCanvas'), bar: $('sketchOptions'), button: $('sketchTool'),
+  mobile,
+  project: () => project,
+  layer: () => active,
+  enabled: () => !isPlanet(project),
+  point: coord,
+  selectionModifier: event => event.altKey ? 'subtract' : event.shiftKey || additiveSelectionActive(event) ? 'add' : null,
+  showMenu,
+  view: () => view,
+  gridOrigin: () => {
+    const box = project.extensions.planetOrigin?.box;
+    const scale = project.extensions.planetWorkspaceScale || 1;
+    return box ? { x: -box.x / scale, y: -box.y / scale } : { x: 0, y: 0 };
+  },
+  locked: id => locked.has(id) || locked.has('group:' + category(id, project)?.group),
+  focusCanvas: () => { document.activeElement?.blur(); closeMenu(); },
+  showPanel: () => { if (!mobile) sidebars.openRight(); },
+  prepare: () => {
+    fillUI?.close();
+    engineeringUI?.close();
+    railwayUI?.close();
+    stopObjectMeasurement();
+    selected = [];
+    setTool('select', false);
+  },
+  panels, notify, updateHint: updateOperationHint,
+  updateToolbar: () => updateTouchToolbar(),
+  rememberSettings: () => { dirty = true; contentRevision++; snapshotCache = null; },
+  save: apply => edit(apply, '编辑手绘草图', {
+    sketchOnly: true, railwaysUnchanged: true, administrativeUnchanged: true,
+  }),
+  generate: (layer, geometry, polygons) => edit(() => {
+    for (const [outer, ...holes] of polygons) {
+      const feature = addFeature(project, layer, outer);
+      if (geometry === 'line') {
+        feature.nodes.push(feature.nodes[0]);
+        connectedNewRoad(feature);
+        for (const ring of holes) {
+          const inner = addFeature(project, layer, ring);
+          inner.nodes.push(inner.nodes[0]);
+          connectedNewRoad(inner);
+        }
+      } else if (holes.length) feature.holes = holes.map(ring => ring.map(point => {
+        const id = uid();
+        project.nodes[id] = point;
+        return id;
+      }));
+    }
+  }, '从草图生成路径', { appendOnly: geometry === 'polygon' }),
+});
 engineeringUI = installEngineeringTool({
   map, mobile,
   additiveSelection: event => additiveSelectionActive(event) || touchTools.add ||
@@ -9553,7 +9865,8 @@ const layerPicker = installLayerPicker({
   onConfirm: (item) => {fillUI?.pickedLayer(item);layerSearchOverlay?.close?.();},
   onClose: () => layerSearchOverlay?.close?.(),
   isInteracting: () => !!drag || ['line', 'polygon'].includes(tool),
-  ownsModifier: (event) => railwayUI?.isActive() && railwayUI.mode() === 'turnout' && matchesKey(event, settings(project).drawSnapModifier),
+  ownsModifier: (event) => sketchUI?.ownsModifierRelease(event) ||
+    railwayUI?.isActive() && railwayUI.mode() === 'turnout' && matchesKey(event, settings(project).drawSnapModifier),
   isBlocked: () => planetUI?.isPlacing(),
   ownsDrawing:()=>!!railwayUI?.ownsDrawKey() || !!engineeringUI?.ownsQuickDraw(),
   isSelectionOnly:()=>!!fillUI?.active(),
@@ -9622,7 +9935,9 @@ const layerPicker = installLayerPicker({
     render();
   },
 });
-setupShell(runCommand, commandEnabled, () => settings(project).shortcuts, { mobile });
+setupShell(runCommand, commandEnabled, () => settings(project).shortcuts, {
+  mobile, objectMeasurementLabel,
+});
 advanced = installAdvanced({
   saveFile,
   refreshInspector: panels,
@@ -9724,7 +10039,7 @@ search.after(layerFilterBar);
 layerFilterBar.onclick = (event) => {
   if (event.target.closest('[data-layer-clear]')) {
     layerDomainFilter.clear();
-    layerGroupFilter = null;
+    layerGroupFilter = ALL_LAYER_GROUP;
     panels();
     return;
   }
@@ -9760,8 +10075,9 @@ if (mobile) {
   layerTabsBar.onclick = (event) => {
     const button = event.target.closest('[data-layer-tab]');
     if (!button) return;
-    layerGroupFilter = button.dataset.layerTab === '__all__' ? null : button.dataset.layerTab;
+    layerGroupFilter = button.dataset.layerTab;
     panels();
+    $('layerList').scrollTop = 0;
     document.getElementById('layerSearch')?.blur();
   };
   layerFilterBar.after(browser);
@@ -9944,8 +10260,9 @@ updateTouchToolbar = () => {
   continueButton.classList.toggle('active',!!continuing || tool === 'continue-pick');
   continueButton.setAttribute('aria-pressed',String(!!continuing || tool === 'continue-pick'));
   const selectButton = document.querySelector('[data-tool="select"]'), drawButton = document.querySelector('[data-tool="draw"]');
-  selectButton.classList.toggle('active',tool === 'select' && !touchTools.pan && !transformOpen);
-  selectButton.setAttribute('aria-pressed',String(tool === 'select' && !touchTools.pan && !transformOpen));
+  const selectActive = tool === 'select' && !touchTools.pan && !transformOpen && !sketchUI?.active();
+  selectButton.classList.toggle('active', selectActive);
+  selectButton.setAttribute('aria-pressed', String(selectActive));
   freeTransformButton.classList.toggle('active', transformOpen);
   freeTransformButton.disabled = !commandEnabled('freeTransform');
   freeTransformButton.setAttribute('aria-pressed', String(transformOpen));
@@ -9960,7 +10277,7 @@ $('tools').replaceChildren(
   separator(), ...geometryTools, moreButton,
   separator(), document.querySelector('[data-road-tool="road-join"]'), document.querySelector('[data-road-tool="road-connector"]'),
   document.querySelector('[data-road-tool="road-roundabout"]'), $('parallelRailwayTool'), $('turnoutRailwayTool'), $('platformRailwayTool'),
-  separator(), $('engineeringTool'), $('fillTool'),
+  separator(), $('engineeringTool'), $('sketchTool'), $('fillTool'),
 );
 toolActions.prepend(orthogonalButton, boxTool, magnet, snapMenuArrow);
 const canvasBar = document.querySelector('.canvas-bar');
@@ -9969,7 +10286,8 @@ if (mobile) {
   androidToolbar = installAndroidToolbar(canvasBar, {
     run: runCommand, closeDrawers: sidebars.closeMobile,
     closeActiveTool: () => {
-      if (railwayUI?.isActive()) railwayUI.close();
+      if (sketchUI?.active()) sketchUI.close();
+      else if (railwayUI?.isActive()) railwayUI.close();
       else if (engineeringUI?.isActive()) engineeringUI.close();
       else if (fillUI?.isOpen()) { fillUI.close(); setTool('select'); }
       else if (roadJunctionUI?.isActive()) roadJunctionUI.close();
@@ -10048,6 +10366,7 @@ if (mobile) {
       const drawing = mobileDrawing();
       const measuring = tool === 'measure' && !!measurement;
       bar.hidden = !['path','quick','continue-pick','point'].includes(drawing) && !measuring;
+      $('viewport').classList.toggle('android-drawing-active', !bar.hidden);
       bar.classList.toggle('android-quick-actions', drawing === 'quick');
       modes.hidden = measuring || drawing === 'quick' || drawing === 'point';
       undoNode.hidden = drawing === 'point';
@@ -10083,6 +10402,7 @@ if (mobile) {
   installAndroidSelectPicker();
   window.ofmpAndroidCheckpoint = () => { if (dirty) void autosave.tick(); return true; };
   window.ofmpAndroidBack = () => {
+    if (sketchUI?.closeBrushSize()) return true;
     if (document.activeElement?.matches('input:not([type="hidden"]), textarea, select')) {
       document.activeElement.blur();
       return true;
@@ -10100,6 +10420,7 @@ if (mobile) {
       if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
       return true;
     }
+    if (sketchUI?.cancelAreaPreview()) return true;
     const advancedPanel = $('advancedPanel');
     if (advancedPanel && !advancedPanel.hidden) { $('closeAdvanced').click(); return true; }
     if (administrativeUI?.isSetting()) { setTool('select'); return true; }
@@ -10149,6 +10470,8 @@ function installAndroidSelectionBar() {
   $('viewport').append(bar);
   const objects = document.createElement('div'), nodes = document.createElement('div');
   const images = document.createElement('div');
+  const sketch = document.createElement('div');
+  const viewport = $('viewport');
   const imageMore = androidButton('androidImageMore', '更多', 'more', () => openMore(imageMore, false));
   const add = (parent, id, label, icon, action) => {
     const button = androidButton(id, label, icon, typeof action === 'string' ? () => runCommand(action) : action);
@@ -10229,7 +10552,8 @@ function installAndroidSelectionBar() {
     field.id = 'androidRenameValue';
     field.setAttribute('aria-label', '名称');
     field.value = input.value;
-    content.append(field, document.createElement('hr'));
+    content.before(field);
+    content.append(document.createElement('hr'));
     nameGeneratorUI.embed(field.id, content);
     dialog.addEventListener('close', () => {
       nameGeneratorUI.closeTarget(field.id);
@@ -10239,7 +10563,6 @@ function installAndroidSelectionBar() {
       }
       dialog.remove();
     }, { once: true });
-    field.addEventListener('change', event => { if (!event.isTrusted) dialog.close(); });
     open();
   }
   const openMore = (button, nodeMode) => {
@@ -10262,10 +10585,12 @@ function installAndroidSelectionBar() {
           render();
         } })),
     };
+    const measureItem = { ...objectMeasurementMenuItem(), icon: editorToolIcon('measure') };
     if (referenceSelection) {
       const ref = mobileImageReference();
       if (ref && !mobileImageLocked(ref)) {
-        showMenu(transform.children, bounds.right - 196, bounds.top - transform.children.length * 44 - 12);
+        const available = [...transform.children, measureItem];
+        showMenu(available, bounds.right - 196, bounds.top - available.length * 44 - 12);
       }
       return;
     }
@@ -10279,6 +10604,7 @@ function installAndroidSelectionBar() {
           : !commandEnabled(command),
       action: () => { sidebars.closeMobile(); runCommand(command);  },
     }));
+    commands.push(measureItem);
     if (!nodeMode) {
       commands.splice(1, 0, transform);
       const custom = features.length === 1 && isCustomObjectCategory(features[0].category);
@@ -10320,23 +10646,53 @@ function installAndroidSelectionBar() {
   const joinNodes = add(nodes, 'androidNodeJoin', '连接路径', 'connect', mergeSelected);
   const split = add(nodes, 'androidNodeBreak', '断开路径', 'disconnect', disconnectSelected);
   const nodeMore = add(nodes, 'androidNodeMore', '更多', 'more', () => openMore(nodeMore, true));
-  for (const button of [more, nodeMore, imageMore]) {
+  const sketchCommands = [
+    ['androidSketchCopy', '复制', 'copy', 'copy'],
+    ['androidSketchCut', '剪切', 'cut', 'cut'],
+    ['androidSketchDelete', '擦除选区内草图', 'trash', 'deleteFeature'],
+    ['androidSketchPaste', '粘贴', 'paste', 'paste'],
+  ].map(([id, label, icon, action]) => [add(sketch, id, label, icon, action), action]);
+  const openSketchMore = () => {
+    const bounds = sketchMore.getBoundingClientRect();
+    showMenu([
+      ['粘贴到原位置', 'pasteInPlace', 'paste'], ['水平翻转', 'flipHorizontal', 'flipX'],
+      ['垂直翻转', 'flipVertical', 'flipY'], ['填充选区', 'fillSelection', 'bucket'],
+      ['全选', 'selectAll', 'box'], ['取消选区', 'clearSelection', 'cancel'],
+    ].map(([label, command, icon]) => ({ label, icon: ['flipX', 'flipY'].includes(icon) ? androidIcon(icon) : editorToolIcon(icon),
+      disabled: !commandEnabled(command), action: () => runCommand(command),
+    })), bounds.right - 196, bounds.top - 6 * 44 - 12);
+  };
+  const sketchMore = add(sketch, 'androidSketchMore', '更多', 'more', openSketchMore);
+  for (const button of [more, nodeMore, imageMore, sketchMore]) {
     installSlidePicker(button, {
-      open: () => openMore(button, button === nodeMore),
+      open: () => button === sketchMore ? openSketchMore() : openMore(button, button === nodeMore),
       pick: (x, y) => document.elementFromPoint(x, y)?.closest('.popup-menu [role=menuitem]:not(:disabled)'),
       done: target => target ? target.click() : closeMenu(),
     });
   }
-  bar.append(objects, nodes, images);
+  bar.append(objects, nodes, images, sketch);
   return { update() {
+    const sketchSelecting = sketchUI?.selecting();
+    const parent = sketchSelecting ? $('sketchOptions') : viewport;
+    if (bar.parentElement !== parent) parent.append(bar);
+    sketch.hidden = !sketchSelecting;
+    if (sketchSelecting) {
+      bar.hidden = false;
+      objects.hidden = nodes.hidden = images.hidden = true;
+      viewport.classList.remove('android-selection-active');
+      bar.setAttribute('aria-label', t('选区操作'));
+      for (const [button, action] of sketchCommands) button.disabled = !commandEnabled(action);
+      return;
+    }
+    const ref = referenceSelection ? mobileImageReference() : null;
     bar.hidden = !['select', 'box'].includes(tool) || (!selected.length && !referenceSelection) ||
+      !!(referenceSelection && !ref) ||
       !!(railwayUI?.isActive() || engineeringUI?.isActive() || roadJunctionUI?.isActive() || fillUI?.isOpen());
+    viewport.classList.toggle('android-selection-active', !bar.hidden);
     if (bar.hidden) return;
     images.hidden = !referenceSelection;
     if (referenceSelection) {
       objects.hidden = nodes.hidden = true;
-      const ref = mobileImageReference();
-      if (!ref) { bar.hidden = true; return; }
       const locked = mobileImageLocked(ref);
       imageCut.disabled = imageDelete.disabled = locked;
       imageCrop.disabled = locked || !commandEnabled('cropImage');
@@ -10382,6 +10738,22 @@ function installAndroidSelectionBar() {
 }
 
 function installAndroidChrome() {
+  const sketchBar = $('sketchOptions');
+  sketchBar.classList.add('android-floating-tools', 'android-tool-options');
+  $('viewport').append(sketchBar);
+  const sketchPrimitives = document.createElement('div');
+  sketchPrimitives.className = 'android-engineering-guides';
+  sketchBar.prepend(sketchPrimitives);
+  for (const [action, icon] of [['pencil', 'draw'], ['eraser', 'erase'], ['fill', 'bucket'],
+    ['selection', 'box'], ['generate', 'sketchGenerateArea'], ['exit', 'chevron']]) {
+    const control = sketchBar.querySelector(`[data-sketch="${action}"]`);
+    control.setAttribute('aria-label', action === 'exit' ? '收起工具栏' : control.textContent);
+    control.innerHTML = action === 'exit' ? androidIcon(icon) : editorToolIcon(icon);
+    if (['pencil', 'eraser', 'fill', 'selection'].includes(action)) sketchPrimitives.append(control);
+  }
+  const sketchFields = document.createElement('div');
+  sketchFields.id = 'androidSketchOptions';
+  sketchBar.querySelector('.engineering-actions').before(sketchFields);
   const workspace = document.querySelector('.workspace');
   const viewport = $('viewport');
   $('exportDialog').querySelector('h2').textContent = '导出图片';
@@ -10518,8 +10890,8 @@ function installAndroidChrome() {
       },
       done: target => {
         if (target?.dataset.category) chooseLayer(target.dataset.category);
-        else if (target?.dataset.referenceLayer) chooseLayer(referenceLayerKey(target.dataset.referenceLayer));
         else if (target?.dataset.planetReference) planetUI?.selectReference?.(target.dataset.planetReference);
+        else if (target?.dataset.referenceLayer) chooseLayer(referenceLayerKey(target.dataset.referenceLayer));
         if (target) sidebars.closeMobile();
       },
     });
@@ -10748,18 +11120,18 @@ planetUI = installPlanet({
     sidebars.setPlanetMode(enabled);
   },
   setPlanetReferenceEditing: (enabled) => sidebars.setPlanetReferenceEditing?.(enabled),
+  referenceInspectorOpen: () => transformOpen,
   selectReference,
   refreshPanels: panels,
   openMapExport: region => region ? openMapExport(region) : planetExportOptions(),
   openImports: () => showMenu([
     { label: '导入平面地图…', action: () => planetUI.importPlanarMap() },
-    { label: '导入素材或地形…', action: () => $('import').click() },
+    { label: '导入素材…', action: () => $('import').click() },
     { label: '写回截取文件…', action: () => planetUI.writeBackFile() },
   ], document.querySelector('[data-planet=import]').getBoundingClientRect().left,
   document.querySelector('[data-planet=import]').getBoundingClientRect().bottom),
   measurementActive: () => tool === 'measure',
-  renderGlobeMeasurement: projectPoint => [...completedMeasurements, ...(measurement ? [measurement] : [])]
-    .map(item => measurementItemMarkup(item, projectPoint)).join(''),
+  renderGlobeMeasurement: measurementMarkup,
   pickMeasurement: addMeasurementPoint,
   hoverMeasurement: q => { if (measurement && !measurement.finished) measurement.hover = q; },
   getReferenceSelection: () => referenceSelection,

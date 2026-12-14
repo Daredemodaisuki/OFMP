@@ -20,7 +20,7 @@ import { showForm } from './editor-ui.js';
 import { esc } from '../render/render.js';
 import { describeChange } from '../state/history-labels.js';
 import { reflowSmartRoadMembers } from '../../smart-roads/model/member-reflow.js';
-import { MAX_SIMPLIFY_TOLERANCE, SIMPLIFY_TOLERANCE_LABEL, rememberSimplifyTolerance, settings, simplifyTolerance } from '../state/settings.js';
+import { MAX_SIMPLIFY_TOLERANCE, SIMPLIFY_TOLERANCE_LABEL, autoSimplifyTolerance, rememberSimplifyTolerance, settings, simplifyTolerance } from '../state/settings.js';
 import { autoSimplifyControls } from './simplify-controls.js';
 import {historyWriteMessage}from '../state/storage-errors.js';
 import { shortcutLabel } from './operation-hints.js';
@@ -817,17 +817,18 @@ export function installAdvanced(api) {
         if (!result.bends) return false;
         return api.edit(() => {
           materializeSVG(project, ids);
-          const applied = applySmoothing(project, result);
+          const autoSimplify = $('smoothAutoSimplify').checked;
+          const applied = applySmoothing(project, result, { connectCrossings: !autoSimplify });
           (project.extensions.display ??= {}).smoothTolerance = values.smoothTolerance;
           // The simplifier must consume the newly sampled curve and its new
           // selected node IDs, exactly as H H G G would. Original node IDs no
           // longer describe the local span after fitting a bend.
           let selection = applied.selected;
-          if ($('smoothAutoSimplify').checked) {
-            const tolerance = simplifyTolerance(project);
+          if (autoSimplify) {
+            const tolerance = autoSimplifyTolerance(project);
             const simplified = simplifyPreview(project, ids, tolerance,
               nodeSelections ? applied.selected : null);
-            selection = applySimplification(project, simplified).selected;
+            selection = applySimplification(project, simplified, { recheckRoads: applied.smartRoads }).selected;
           }
           if (nodeSelection?.featureId)
             api.setNodeSelection?.(nodeSelection.featureId, selection?.[nodeSelection.featureId] || []);

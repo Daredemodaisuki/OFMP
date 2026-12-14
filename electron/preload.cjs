@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('desktop', {
   readSnapshot: (id, snapshot) => ipcRenderer.invoke('snapshot-read', { id, snapshot }),
   deleteSnapshot: (id, snapshot) => ipcRenderer.invoke('snapshot-delete', { id, snapshot }),
   save: (name, data) => ipcRenderer.invoke('save', { name, data }),
+  exportVectorPDF: (name, page) => ipcRenderer.invoke('export-vector-pdf', { name, ...page }),
   readNameLibrary: () => ipcRenderer.invoke('name-library-read'),
   writeNameLibrary: (value) => ipcRenderer.invoke('name-library-write', value),
   saveProject: (name, data, saveAs = false) =>
@@ -46,6 +47,10 @@ contextBridge.exposeInMainWorld('desktop', {
   writeClipboard: (text) => ipcRenderer.invoke('clipboard-write', text),
   readClipboardImage: () => ipcRenderer.invoke('clipboard-image'),
   decodeGeoTIFF: (data, mode) => ipcRenderer.invoke('decode-geotiff', data, mode),
+  previewRaster: (data) => ipcRenderer.invoke('raster-preview', data),
+  openRasterSource: (data, format) => ipcRenderer.invoke('raster-source-open', data, format),
+  closeRasterSource: (id) => ipcRenderer.invoke('raster-source-close', id),
+  readRasterWindow: (id, window) => ipcRenderer.invoke('raster-window-read', id, window),
   readClipboard: () => ipcRenderer.invoke('clipboard-read'),
 });
 

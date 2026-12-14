@@ -14,7 +14,13 @@ import android.graphics.Shader;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
@@ -40,12 +46,12 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import android.system.Os;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import org.json.JSONObject;
@@ -55,6 +61,7 @@ public final class EditorActivity extends Activity {
     private static final int STARTUP_BACKGROUND = 0xff101e24;
     private static final int DOCUMENT = 1, IMPORT = 2, GALLERY_PERMISSION = 3;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private RasterImages rasterImages;
     private FrameLayout root;
     private FrameLayout startup;
     private LinearLayout startupStatus;
@@ -79,6 +86,7 @@ public final class EditorActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        rasterImages = new RasterImages(getCacheDir());
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams attributes = getWindow().getAttributes();
@@ -110,8 +118,12 @@ public final class EditorActivity extends Activity {
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(true);
         web.getSettings().setSupportZoom(false);
+        java.util.regex.Matcher engine = java.util.regex.Pattern.compile("\\bChrome/(\\d+)").matcher(
+            web.getSettings().getUserAgentString());
+        // Chromium 89 added top-level await for the native editor modules.
+        final boolean legacy = engine.find() && Integer.parseInt(engine.group(1)) < 89;
         String editorUrl = ORIGIN + "/index.html?systemLocale=" +
-            Uri.encode(android.content.res.Resources.getSystem().getConfiguration().getLocales().get(0).toLanguageTag());
+            Uri.encode(java.util.Locale.getDefault().toLanguageTag());
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !trusted(request.getUrl()) || !"/index.html".equals(request.getUrl().getPath());
@@ -119,6 +131,12 @@ public final class EditorActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!trusted(uri)) return denied();
+                if ("GET".equals(request.getMethod()) && uri.getPath().startsWith("/reference-raster/")) {
+                    try {
+                        byte[] png = rasterImages.read(uri.getLastPathSegment(), uri);
+                        return new WebResourceResponse("image/png", null, new ByteArrayInputStream(png));
+                    } catch (Exception ignored) { return denied(); }
+                }
                 String draftToken = recoveryToken;
                 if (draftToken != null && "GET".equals(request.getMethod()) &&
                     ("/project-recovery/" + draftToken).equals(uri.getPath())) {
@@ -137,6 +155,14 @@ public final class EditorActivity extends Activity {
                 String asset = uri.getPath().substring(1);
                 if (!asset.equals("index.html") && !asset.startsWith("src/") && !asset.startsWith("assets/")) return denied();
                 for (String part : asset.split("/")) if (part.equals("..") || part.equals(".")) return denied();
+                if (legacy && (asset.equals("index.html") || (!asset.startsWith("assets/android-legacy/") &&
+                        (asset.endsWith(".js") || asset.endsWith(".mjs") || asset.endsWith(".css"))))) {
+                    try {
+                        return new WebResourceResponse(mime(asset), null, getAssets().open("assets/android-legacy/" + asset));
+                    } catch (java.io.FileNotFoundException ignored) {
+                        // Data-only script files and the compatibility loader are shared.
+                    } catch (Exception ignored) { return denied(); }
+                }
                 try {
                     return new WebResourceResponse(mime(asset), null, getAssets().open(asset));
                 } catch (Exception ignored) { return denied(); }
@@ -193,6 +219,7 @@ public final class EditorActivity extends Activity {
         proposedDocument = null;
         recoveryToken = null;
         io.execute(this::abortRecoveryUpload);
+        io.execute(rasterImages::clear);
         if (channel != null) channel.close();
         channel = null;
         if (web != null) {
@@ -213,7 +240,7 @@ public final class EditorActivity extends Activity {
         android.util.Log.e("OFMP", "Editor startup failed: " + reason);
         startupStatus.removeAllViews();
         TextView message = new TextView(this);
-        android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+        android.content.pm.PackageInfo provider = Build.VERSION.SDK_INT >= 26 ? WebView.getCurrentWebViewPackage() : null;
         message.setText(getString(R.string.startup_failed) + (provider == null ? "" : "\nWebView " + provider.versionName));
         message.setGravity(Gravity.CENTER);
         message.setTextColor(0xffe9f8ee);
@@ -333,6 +360,9 @@ public final class EditorActivity extends Activity {
                     requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, GALLERY_PERMISSION);
                 } else writeGallery(request);
                 break;
+            case "printVectorPDF":
+                printVectorPDF(request);
+                break;
             case "beginAutosave": submit(request, () -> {
                 abortRecoveryUpload();
                 recoveryOutput = new FileOutputStream(recoveryStagingFile());
@@ -353,8 +383,7 @@ public final class EditorActivity extends Activity {
                 try {
                     recoveryOutput.getFD().sync();
                     recoveryOutput.close();
-                    Files.move(recoveryStagingFile().toPath(), recovery().getBaseFile().toPath(),
-                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    Os.rename(recoveryStagingFile().getAbsolutePath(), recovery().getBaseFile().getAbsolutePath());
                 } catch (Exception error) { abortRecoveryUpload(); throw error; }
                 recoveryOutput = null;
                 recoveryUpload = null;
@@ -377,6 +406,16 @@ public final class EditorActivity extends Activity {
                 recovery().delete();
                 return true;
             }); break;
+            case "beginRaster": submit(request, () -> rasterImages.begin()); break;
+            case "appendRaster": submit(request, () -> {
+                rasterImages.append(request.args.getString("token"), request.args.getString("chunk"));
+                return true;
+            }); break;
+            case "finishRaster": submit(request, () -> rasterImages.finish(request.args.getString("token"), request.args.optBoolean("jpeg"))); break;
+            case "closeRaster": submit(request, () -> {
+                rasterImages.close(request.args.getString("token"));
+                return true;
+            }); break;
             case "clipboardWrite":
                 clipboard().setPrimaryClip(ClipData.newPlainText("OFMP", request.args.getString("text")));
                 request.reply(true, null);
@@ -392,6 +431,51 @@ public final class EditorActivity extends Activity {
                 break;
             default: request.reply(null, "Unsupported Android operation");
         }
+    }
+
+    private void printVectorPDF(Request request) throws Exception {
+        String fileName = request.args.getString("name");
+        String name = fileName.endsWith(".pdf") ? fileName.substring(0, fileName.length() - 4) : fileName;
+        String html = request.args.getString("html");
+        int width = Math.max(1, (int)Math.round(request.args.getDouble("widthPt") * 1000 / 72));
+        int height = Math.max(1, (int)Math.round(request.args.getDouble("heightPt") * 1000 / 72));
+        WebView page = new WebView(this);
+        page.getSettings().setBlockNetworkLoads(true);
+        page.setWebViewClient(new WebViewClient() {
+            private boolean started;
+            @Override public void onPageFinished(WebView view, String url) {
+                if (started) return;
+                started = true;
+                try {
+                    PrintManager manager = (PrintManager)getSystemService(PRINT_SERVICE);
+                    PrintDocumentAdapter document = view.createPrintDocumentAdapter(name);
+                    PrintAttributes attributes = new PrintAttributes.Builder()
+                        .setMediaSize(new PrintAttributes.MediaSize("OFMP", name, width, height))
+                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                        .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                        .build();
+                    manager.print(name, new PrintDocumentAdapter() {
+                        @Override public void onStart() { document.onStart(); }
+                        @Override public void onLayout(PrintAttributes previous, PrintAttributes current,
+                            CancellationSignal signal, LayoutResultCallback callback, Bundle extras) {
+                            document.onLayout(previous, current, signal, callback, extras);
+                        }
+                        @Override public void onWrite(PageRange[] ranges, ParcelFileDescriptor target,
+                            CancellationSignal signal, WriteResultCallback callback) {
+                            document.onWrite(ranges, target, signal, callback);
+                        }
+                        @Override public void onFinish() {
+                            try { document.onFinish(); } finally { view.destroy(); }
+                        }
+                    }, attributes);
+                    request.reply("print", null);
+                } catch (Exception error) {
+                    view.destroy();
+                    request.reply(null, error.toString());
+                }
+            }
+        });
+        page.loadDataWithBaseURL(ORIGIN + "/print-map", html, "text/html", "UTF-8", null);
     }
 
     private void pickForWrite(Request request) {
@@ -521,12 +605,12 @@ public final class EditorActivity extends Activity {
     private ClipboardManager clipboard() { return getSystemService(ClipboardManager.class); }
 
     @Override protected void onPause() {
-        if (web != null) web.evaluateJavascript("window.ofmpAndroidCheckpoint?.()", null);
+        if (web != null) web.evaluateJavascript("typeof window.ofmpAndroidCheckpoint === 'function' && window.ofmpAndroidCheckpoint()", null);
         super.onPause();
     }
     @Override public void onBackPressed() {
         if (web == null) { super.onBackPressed(); return; }
-        web.evaluateJavascript("window.ofmpAndroidBack?.() ?? false", result -> {
+        web.evaluateJavascript("typeof window.ofmpAndroidBack === 'function' && window.ofmpAndroidBack()", result -> {
             if (!"true".equals(result)) moveTaskToBack(true);
         });
     }

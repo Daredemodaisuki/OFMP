@@ -73,7 +73,8 @@ export function showMenu(items, x, y) {
 document.addEventListener('pointerdown', (e) => {
   if (popup && !popup.contains(e.target) && !e.target.closest('.menu-bar')) closeMenu();
 });
-export function setupShell(run, enabled = () => true, shortcuts = () => null, { mobile = false } = {}) {
+export function setupShell(run, enabled = () => true, shortcuts = () => null,
+  { mobile = false, objectMeasurementLabel = () => '测量对象' } = {}) {
   if (!mobile) installWindowControls();
   const controls = document.createElement('link');
   controls.rel = 'stylesheet';
@@ -104,6 +105,7 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
         null,
         ['导入…', null, null, [
           ['底图（图片 / PDF / TIFF / SVG）…', 'import'],
+          ['地形（GeoTIFF）…', 'importTerrain'],
           ['OSM 数据（.osm）…', 'importOsm'],
           ['OFMP 项目（.ofmp / .json）…', 'importOfmp'],
         ]],
@@ -202,6 +204,7 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
       '工具',
       [
         ['测量', 'measure'],
+        ['测量对象', 'measureObjects'],
         null,
         ['简化节点…', 'simplify', 'G'],
         ['平滑线形…', 'smooth', 'H'],
@@ -215,6 +218,7 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
         ['绘制站台', 'railwayPlatform'],
         null,
         ['工程绘制', 'engineering'],
+        ['手绘草图转面', 'sketch'],
         ['智能填充', 'fill'],
         null,
         ['检查地图', 'check'],
@@ -260,6 +264,7 @@ export function setupShell(run, enabled = () => true, shortcuts = () => null, { 
           };
         return {
           label:
+            action === 'measureObjects' ? objectMeasurementLabel() :
             action === 'grid' && document.querySelector('.planet-toolbar:not([hidden])')
               ? '显示 / 隐藏经纬线'
               : label,

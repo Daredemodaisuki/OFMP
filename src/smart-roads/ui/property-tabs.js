@@ -59,6 +59,7 @@ export function propertyTabs(container, preferred = 'object', identity = '', nav
   const context = (value) => {
     if (typeof value !== 'string') return '';
     if (value.startsWith('engineering:')) return 'engineering';
+    if (value.startsWith('sketch:')) return 'sketch';
     if (value.startsWith('railway:')) return 'railway';
     if (value.startsWith('tools:')) return 'tools';
     if (value.startsWith('reference:')) return 'reference';
@@ -101,6 +102,7 @@ export function propertyTabs(container, preferred = 'object', identity = '', nav
     road: '道路',
     object: '对象',
     engineering: '工程',
+    sketch: '手绘',
     railway: navigation.railwayTitle || '铁路',
     transform: '变换',
     junction: '路口',
@@ -140,7 +142,7 @@ export function propertyTabs(container, preferred = 'object', identity = '', nav
   // pages and common pages always have the same visual order.
   const order = [
     ...(primary?.key ? [primary.key] : []),
-    'road', 'object', 'transform', 'engineering', 'railway', 'fill', 'junction', 'tools', 'layer',
+    'road', 'object', 'transform', 'engineering', 'sketch', 'railway', 'fill', 'junction', 'tools', 'layer',
   ];
   for (const key of order.filter((key) => groups.has(key))) {
     const children = groups.get(key);

@@ -1,7 +1,7 @@
 import { androidIcon } from './android-chrome.js';
 import { roadProfile } from '../../smart-roads/model/profile.js';
 import { layerOpacity, opacityIcon } from '../model/layer-opacity.js';
-import { orderedGroups, groupName } from './layer-groups.js';
+import { ALL_LAYER_GROUP, favoriteLayers, orderedGroups, groupName } from './layer-groups.js';
 import { layerDomainOfCategory, LAYER_DOMAIN_LABELS, LAYER_DOMAIN_ORDER } from '../model/layer-domain.js';
 import { drivingSide } from '../model/driving-side.js';
 import { lockIcon,eyeIcon } from './icons.js';
@@ -10,7 +10,6 @@ import { matchesLayerSearch, matchesSearchText } from './layer-search.js';
 import { niceFloor } from '../render/scale.js';
 import { projectCategories, category } from '../model/model.js';
 import { isRoad } from '../model/catalog.js';
-import { COMMON_TYPES } from '../model/catalog.js';
 import { isCustomObjectCategory } from '../model/project-catalog.js';
 import { settings } from '../state/settings.js';
 import { esc } from '../render/render.js';
@@ -18,42 +17,37 @@ import { REFERENCE_GROUP, referenceLayerKey, referenceLocked, referenceGroupKey 
 
 export { showForm } from './form.js';
 import { showForm } from './form.js';
-export function layerMarkup(p, { active, hidden, locked, viewOnly, expanded, query = '', mobile = false, domains = null, focusGroup = null }) {
+export function layerMarkup(p, {
+  active, hidden, locked, viewOnly, expanded = new Set(), query = '', mobile = false,
+  domains = null, focusGroup = null,
+}) {
   const categories=projectCategories(p);
   const config = settings(p);
-  const defaultFavorites = new Set([...COMMON_TYPES]);
-  defaultFavorites.add('label_suburb');
-  defaultFavorites.add('label_neighbourhood');
-  defaultFavorites.add('relation_part');
-  const favorites = new Set(config.favorites || defaultFavorites),
-    groups = orderedGroups(categories),
-    term = query.trim().toLowerCase();
+  const groups = orderedGroups(categories), term = query.trim().toLowerCase();
+  const browseAll = !mobile && (!focusGroup || focusGroup === ALL_LAYER_GROUP);
+  const favorites = mobile ? null : favoriteLayers(config.favorites);
   const referenceRows = (references) => references.map((reference) => {
     const key = referenceLayerKey(reference.id), group = referenceGroupKey(reference);
     const isHidden = hidden.has(key) || hidden.has(group);
     const isLocked = locked.has(key) || referenceLocked(p, reference);
     const noun = reference.kind === 'vector' ? 'SVG 素材' : '图片';
-    return `<div class="layer ${isHidden ? 'off' : ''}" data-reference-layer="${esc(reference.id)}"><span class="swatch polygon" style="--swatch:#8c9fb2"></span><span class="layer-name" title="${esc(reference.name)}">${esc(reference.name)}</span><button data-action="edit" title="调整${noun}">✎</button><button data-action="remove" title="删除${noun}">×</button><button data-action="visible" title="显示或隐藏">${eyeIcon(!isHidden)}</button><button data-action="lock" title="锁定或解锁">${lockIcon(isLocked)}</button><button data-action="view" class="${viewOnly === key ? 'on' : ''}" title="仅查看此${noun}">${viewOnly === key ? '◉' : '◎'}</button><button data-action="opacity" title="不透明度">${opacityIcon(layerOpacity(p, key))}</button></div>`;
+    return `<div class="layer ${isHidden ? 'off' : ''}" data-reference-layer="${esc(reference.id)}"><span class="swatch polygon" style="--swatch:#8c9fb2"></span><span class="layer-name" title="${esc(reference.name)}" data-no-translate>${esc(reference.name)}</span><button data-action="edit" title="调整${noun}">✎</button><button data-action="remove" title="删除${noun}">×</button><button data-action="visible" title="显示或隐藏">${eyeIcon(!isHidden)}</button><button data-action="lock" title="锁定或解锁">${lockIcon(isLocked)}</button><button data-action="view" class="${viewOnly === key ? 'on' : ''}" title="仅查看此${noun}">${viewOnly === key ? '◉' : '◎'}</button><button data-action="opacity" title="不透明度">${opacityIcon(layerOpacity(p, key))}</button></div>`;
   }).join('');
   const vectors = p.references.filter(reference => reference.kind === 'vector' &&
     matchesSearchText([reference.name, 'SVG'], term, config));
-  // A semantic group can span element kinds (水系 has polygon lakes and line
-  // rivers). Render one section per (domain, group) pair so the top-level
-  // point/line/area split stays truthful while group names remain unchanged.
   const groupSection = (group) => {
-    if (focusGroup && group !== focusGroup) return '';
+    if (!browseAll && focusGroup && group !== focusGroup) return '';
     const fullList = orderedLayers(p, group);
     const list = domains ? fullList.filter((c) => domains.has(layerDomainOfCategory(c))) : fullList;
     const emptyVector = group === '矢量对象' && vectors.length;
     if (!list.length && !emptyVector) return '';
     const matches = list.filter((c) => matchesLayerSearch(c, term, config));
     if (!matches.length && !emptyVector) return '';
-    const focused = focusGroup === group;
-    const display = focused ? matches : matches.filter(
-      (c) => mobile || term || expanded.has(group) || favorites.has(c.id) || c.id === active ||
-        group === '矢量对象' || group === '关系',
-    );
-    const remaining = focused ? 0 : matches.length - display.length;
+    const expandable = browseAll && !term && group !== '矢量对象' && group !== '关系';
+    const isExpanded = expanded.has(group);
+    const display = expandable && !isExpanded
+      ? matches.filter(({ id }) => favorites.has(id) || id === active)
+      : matches;
     const groupKey = 'group:' + group,
       groupHidden = hidden.has(groupKey),
       groupLocked = locked.has(groupKey),
@@ -70,37 +64,51 @@ export function layerMarkup(p, { active, hidden, locked, viewOnly, expanded, que
       // Keep the index tied to the full group order so swapLayerIndex() and
       // keyboard layer numbers stay meaningful after the domain split.
       const index = fullList.indexOf(c) + 1;
-      return `<div draggable="true" class="layer ${active === c.id ? 'current' : ''} ${hidden.has(c.id) || groupHidden ? 'off' : ''}" data-category="${c.id}"><span class="swatch ${c.type || c.geometry}" style="--swatch:${esc(p.styles[c.id]?.color || '#000000')}">${c.type === 'text' ? 'T' : ''}</span><span class="layer-name" title="${esc(c.name)}">${esc(c.name)}</span><input class="layer-index" aria-label="图层编号" type="text" inputmode="numeric" value="${index}">${mobile ? '' : `<button data-action="favorite" title="设为常用" aria-label="常用${esc(c.name)}">${favorites.has(c.id) ? '★' : '☆'}</button>`}<button data-action="visible" title="显示或隐藏">${eyeIcon(!(hidden.has(c.id)||groupHidden))}</button><button data-action="lock" title="锁定或解锁此图层">${lockIcon(locked.has(c.id) || groupLocked)}</button><button data-action="view" class="${viewOnly === c.id ? 'on' : ''}" title="仅查看此图层">${viewOnly === c.id ? '◉' : '◎'}</button><button data-action="opacity" title="不透明度">${opacityIcon(layerOpacity(p, c.id))}</button>${mobile && canStyle(c) ? `<button data-layer-style="${esc(c.id)}" aria-label="图层样式">${androidIcon('settings')}</button>` : ''}</div>`;
+      const favorite = favorites && `<button type="button" data-action="favorite" title="设为常用" aria-label="常用${esc(c.name)}" aria-pressed="${favorites.has(c.id)}">${favorites.has(c.id) ? '★' : '☆'}</button>`;
+      return `<div draggable="true" class="layer ${active === c.id ? 'current' : ''} ${hidden.has(c.id) || groupHidden ? 'off' : ''}" data-category="${c.id}"><span class="swatch ${c.type || c.geometry}" style="--swatch:${esc(p.styles[c.id]?.color || '#000000')}">${c.type === 'text' ? 'T' : ''}</span><span class="layer-name" title="${esc(c.name)}">${esc(c.name)}</span><input class="layer-index" aria-label="图层编号" type="text" inputmode="numeric" value="${index}">${favorite || ''}<button data-action="visible" title="显示或隐藏">${eyeIcon(!(hidden.has(c.id)||groupHidden))}</button><button data-action="lock" title="锁定或解锁此图层">${lockIcon(locked.has(c.id) || groupLocked)}</button><button data-action="view" class="${viewOnly === c.id ? 'on' : ''}" title="仅查看此图层">${viewOnly === c.id ? '◉' : '◎'}</button><button data-action="opacity" title="不透明度">${opacityIcon(layerOpacity(p, c.id))}</button>${mobile && canStyle(c) ? `<button data-layer-style="${esc(c.id)}" aria-label="图层样式">${androidIcon('settings')}</button>` : ''}</div>`;
     }).join('');
-    const expand = !focused && !mobile && !term ? `<button class="expand-types" data-expand="${esc(group)}">${expanded.has(group) ? '收起更多图层' : remaining ? '展开 ' + remaining + ' 个图层' : '管理常用图层'} <span>${expanded.has(group) ? '−' : '+'}</span></button>` : '';
-    return `<section class="layer-section" data-layer-group="${esc(group)}">${mobile ? categoryActions : sectionHeading}${rows}${expand}</section>`;
+    const remaining = matches.length - display.length;
+    const expandLabel = isExpanded ? '收起更多图层' : remaining ? `展开 ${remaining} 个图层` : '管理常用图层';
+    const expandButton = expandable
+      ? `<button type="button" class="expand-types" data-expand="${esc(group)}" aria-expanded="${isExpanded}">${expandLabel} <span>${isExpanded ? '−' : '+'}</span></button>`
+      : '';
+    return `<section class="layer-section" data-layer-group="${esc(group)}">${mobile ? categoryActions : sectionHeading}${rows}${expandButton}</section>`;
   };
   const ordinary = groups.map((group) => groupSection(group)).filter(Boolean).join('');
-  const references = p.references.filter((reference) => reference.kind !== 'vector' &&
-    matchesSearchText([reference.name, '图片'], term, config));
-  const pictures = references.length || mobile
+  const references = pictureReferences(p, term, config);
+  const showPictures = mobile || focusGroup === '图片'
+    ? !term || references.length || matchesPictures(term, config)
+    : browseAll && references.length;
+  const pictures = showPictures
     ? `<section class="layer-section" data-layer-group="图片"><div class="${mobile ? 'android-category-settings-row' : 'layer-group'}"><span class="${mobile ? 'android-category-heading' : ''}">图片 <em>${mobile ? `(${references.length})` : references.length}</em></span><span class="${mobile ? 'android-layer-header-actions' : 'layer-group-actions'}"><button data-group="图片" data-action="visible" title="显示或隐藏图片">${eyeIcon(!hidden.has(REFERENCE_GROUP))}</button><button data-group="图片" data-action="lock" title="锁定或解锁图片">${lockIcon(locked.has(REFERENCE_GROUP))}</button><button data-group="图片" data-action="view" class="${viewOnly === REFERENCE_GROUP ? 'on' : ''}" title="仅查看图片">${viewOnly === REFERENCE_GROUP ? '◉' : '◎'}</button><button data-group="图片" data-action="opacity" title="图片不透明度">${opacityIcon(layerOpacity(p, REFERENCE_GROUP))}</button></span></div>${references.length ? referenceRows(references) : '<p class="android-layer-empty">暂无图片</p>'}</section>`
     : '';
   return ordinary + pictures;
 }
+function matchesPictures(term, config, name = '') {
+  return matchesSearchText([name, '图片'], term, config, ['image', 'images', 'picture', 'pictures']);
+}
+
+function pictureReferences(project, term, config) {
+  return project.references.filter((reference) => referenceGroupKey(reference) === REFERENCE_GROUP &&
+    matchesPictures(term, config, reference.name)).reverse();
+}
+
 export function layerTabGroups(p, { domains = null, query = '' } = {}) {
   const config = settings(p);
   const term = query.trim().toLowerCase();
-  return orderedGroups(projectCategories(p)).filter((group) =>
+  const groups = orderedGroups(projectCategories(p)).filter((group) =>
     orderedLayers(p, group).some((c) =>
       (!domains || domains.has(layerDomainOfCategory(c))) && matchesLayerSearch(c, term, config)));
+  if (matchesPictures(term, config) || pictureReferences(p, term, config).length) groups.push('图片');
+  return [ALL_LAYER_GROUP, ...groups];
 }
-export function layerTabsMarkup(p, { domains = null, query = '', focusGroup = null } = {}) {
-  const config = settings(p);
-  const term = query.trim().toLowerCase();
-  const groups = layerTabGroups(p, { domains, query });
-  const all = `<button type="button" data-layer-tab="__all__" aria-pressed="${!focusGroup}"><span>全部</span></button>`;
-  return all + groups.map((group) => {
-    const count = orderedLayers(p, group).filter((c) =>
-      (!domains || domains.has(layerDomainOfCategory(c))) && matchesLayerSearch(c, term, config)).length;
-    return `<button type="button" data-layer-tab="${esc(group)}" aria-pressed="${focusGroup === group}"><span>${esc(groupName(group))}</span><em>${count}</em></button>`;
-  }).join('');
+
+export function layerTabsMarkup(groups, focusGroup) {
+  return groups.map((group) =>
+    `<button type="button" data-layer-tab="${esc(group)}" aria-pressed="${focusGroup === group}"><span>${esc(group === ALL_LAYER_GROUP ? '全部' : groupName(group))}</span></button>`
+  ).join('');
 }
+
 export function layerFilterMarkup(domains = null) {
   const buttons = LAYER_DOMAIN_ORDER.map((domain) =>
     `<button type="button" data-layer-domain="${domain}" aria-pressed="${domains ? domains.has(domain) : false}">${esc(LAYER_DOMAIN_LABELS[domain])}</button>`).join('');

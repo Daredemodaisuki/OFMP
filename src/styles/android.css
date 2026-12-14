@@ -12,7 +12,8 @@ html.android-editor {
 .android-editor #viewport { border-radius: 0; }
 .android-editor button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .android-editor .workspace {
-  --android-left-width: min(calc(100vmin - 58px), var(--android-left-content-width, 100vmin));
+  --android-left-min-width: 240px;
+  --android-left-width: min(calc(100vmin - 58px), max(var(--android-left-min-width), var(--android-left-content-width, var(--android-left-min-width))));
   --android-right-width: 44.444vmin;
   --android-side-left: 0px;
   --android-side-right: 0px;
@@ -53,6 +54,14 @@ html.android-editor {
   background: var(--touch-shell);
 }
 .android-editor .workspace > .layers > :is(.panel-title, .layer-actions, .aside-footer) { display: none; }
+.android-editor body .layers > .layer-filter {
+  grid-row: 2;
+}
+.android-editor body .layers > .layer-filter button {
+  min-height: 34px;
+  font-size: 12px;
+}
+
 .android-editor body .layers > #layerSearch {
   display: block;
   grid-row: 1;
@@ -136,7 +145,7 @@ html.android-editor {
 @media (max-height: 210px) {
   .android-editor body .workspace.android-left-open > .layers { top: 0; bottom: 0; z-index: 40; }
   .android-editor .workspace.android-left-open > #androidLayers { z-index: 41; top: 50%; }
-  .android-editor body .workspace.android-left-open :is(.canvas-bar, #engineeringOptions, .planet-toolbar) { visibility: hidden; }
+  .android-editor body .workspace.android-left-open :is(.canvas-bar, #engineeringOptions, #sketchOptions, .planet-toolbar) { visibility: hidden; }
 }
 .android-editor button.android-edge-handle {
   position: absolute;
@@ -365,7 +374,8 @@ html.android-editor {
   left: 10px;
   pointer-events: none;
 }
-.android-editor body:has(.android-selection-bar:not([hidden]), .android-drawing-bar:not([hidden])) #viewport > .scale {
+.android-editor body .workspace #viewport.android-selection-active > .scale,
+.android-editor body .workspace #viewport.android-drawing-active > .scale {
   bottom: 65px;
 }
 .android-editor body.planet-overview .canvas-bar { display: none; }
@@ -374,6 +384,7 @@ html.android-editor {
   gap: 1px;
   align-items: center;
   width: 100%;
+  --android-primary-button-width: clamp(34px, 11vw, 46px);
 }
 .android-tool-end { display: flex; gap: 1px; margin-inline-start: auto; }
 .android-editor body .android-primary-tools button,
@@ -393,12 +404,24 @@ html.android-editor {
 }
 .android-primary-tools button svg, .android-floating-tools button svg,
 .android-home button svg { width: 22px; height: 22px; pointer-events: none; }
+.android-editor .android-primary-tools > .android-tool-end {
+  flex: 0 1 calc(var(--android-primary-button-width) * 3 + 2px);
+  min-width: 0;
+}
+.android-editor body .android-primary-tools button {
+  flex: 0 1 var(--android-primary-button-width);
+  width: var(--android-primary-button-width);
+}
+.android-editor .android-primary-tools button svg { max-width: 100%; }
 .android-editor :is(.android-primary-tools, .android-floating-tools) button:is(.active,[aria-pressed=true],[aria-expanded=true]) {
   background: #2d5048;
   color: var(--touch-accent);
 }
 .android-editor :is(.android-primary-tools, .android-floating-tools) button:disabled { opacity: .36; }
-.android-editor :is(.android-floating-tools, .android-floating-tools button, .android-primary-tools button, .android-selection-bar > div)[hidden] {
+.android-editor .android-floating-tools[hidden],
+.android-editor .android-floating-tools button[hidden],
+.android-editor .android-primary-tools button[hidden],
+.android-editor .android-selection-bar > div[hidden] {
   display: none !important;
 }
 .android-floating-tools {
@@ -415,6 +438,7 @@ html.android-editor {
 }
 .android-map-actions {
   right: calc(var(--android-side-right) + 8px);
+  max-width: calc(var(--android-control-space) - 66px);
   max-width: max(0px, calc(var(--android-control-space) - 66px));
   overflow-x: auto;
   scrollbar-width: none;
@@ -675,7 +699,6 @@ html.android-editor {
   }
 }
 @media (max-width: 340px) {
-  .android-editor body .android-primary-tools button,
   .android-editor .android-map-actions button { width: 10.5vw; }
   .android-editor .android-selection-bar button { width: 10vw; min-width: 31px; }
 }
@@ -748,40 +771,51 @@ html.android-editor {
   backdrop-filter: blur(14px) saturate(135%);
   box-shadow: 0 4px 16px #07131f36;
 }
-.android-editor :is(.android-tool-sheet, .android-selection-bar, .android-drawing-bar, #engineeringOptions, .planet-toolbar, .planet-prompt-actions) {
+.android-editor :is(.android-tool-sheet, .android-selection-bar, .android-drawing-bar, #engineeringOptions, #sketchOptions, .planet-toolbar, .planet-prompt-actions) {
   transition: opacity var(--mobile-motion), translate var(--mobile-motion), display var(--mobile-motion) allow-discrete;
 }
-.android-editor :is(.android-tool-sheet, .android-selection-bar, .android-drawing-bar, #engineeringOptions, .planet-toolbar, .planet-prompt-actions)[hidden] {
+.android-editor :is(.android-tool-sheet, .android-selection-bar, .android-drawing-bar, #engineeringOptions, #sketchOptions, .planet-toolbar, .planet-prompt-actions)[hidden] {
   opacity: 0;
   translate: 0 8px;
 }
 @starting-style {
-  .android-editor :is(.android-tool-sheet, .android-selection-bar, .android-drawing-bar, #engineeringOptions, .planet-toolbar, .planet-prompt-actions):not([hidden]) {
+  .android-editor :is(.android-tool-sheet, .android-selection-bar, .android-drawing-bar, #engineeringOptions, #sketchOptions, .planet-toolbar, .planet-prompt-actions):not([hidden]) {
     opacity: 0;
     translate: 0 8px;
   }
 }
-.android-editor .android-tool-sheet { z-index: 21; gap: 5px; padding: 5px; }
-.android-editor body:has(.android-tool-sheet:not([hidden])) :is(.android-selection-bar, .android-drawing-bar, #engineeringOptions, .android-tool-options) {
+.android-editor .android-tool-sheet { z-index: 21; gap: 0; padding: 5px; }
+.android-editor #viewport.android-tool-sheet-open > .android-selection-bar,
+.android-editor #viewport.android-tool-sheet-open > .android-drawing-bar,
+.android-editor #viewport.android-tool-sheet-open :is(#engineeringOptions, #sketchOptions),
+.android-editor #viewport.android-tool-sheet-open > .android-tool-options {
   opacity: 0;
   pointer-events: none;
   translate: 0 8px;
 }
-.android-editor body:has(.android-tool-sheet:not([hidden])) #viewport > .scale { visibility: hidden; }
+.android-editor #viewport.android-tool-sheet-open > .scale { visibility: hidden; }
 .android-editor .android-tool-sheet > button {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  min-width: 0;
+  width: 79px;
   width: clamp(72px, 22vw, 106px);
   height: 63px;
+  padding: 5px 3px;
   background: #b0e2d210;
   font-size: 12px;
   white-space: normal;
   line-height: 1.15;
   text-align: center;
   transition: color 110ms ease, background-color 110ms ease;
+}
+.android-editor .android-tool-sheet > button + button { margin-inline-start: 5px; }
+.android-editor .android-tool-sheet > button > span {
+  max-width: 100%;
+  margin-top: 4px;
+  overflow-wrap: break-word;
 }
 .android-editor .android-tool-sheet > button:is(.android-slide-target,.active) {
   background: #325a50;
@@ -797,11 +831,8 @@ html.android-editor {
 .android-layer-columns {
   display: grid;
   grid-row: 3;
-  grid-template-columns: fit-content(30%) minmax(0, 1fr);
+  grid-template-columns: fit-content(42%) minmax(0, 1fr);
   min-height: 0;
-}
-.android-editor[lang=en] .android-layer-columns {
-  grid-template-columns: clamp(72px, 20vmin, 82px) minmax(0, 1fr);
 }
 .android-editor[lang=en] body .android-layer-columns .android-layer-categories button {
   min-width: 0;
@@ -951,7 +982,6 @@ html.android-editor {
 .android-editor .android-layer-header-actions svg,
 .android-editor .android-category-settings-row svg { width: 15px; height: 15px; }
 @media (orientation: portrait) {
-  .android-editor .android-layer-columns { grid-template-columns: fit-content(31%) minmax(0,1fr); }
   .android-editor body .android-layer-columns .android-layer-categories button {
     min-width: 0;
     overflow: hidden;
@@ -985,6 +1015,7 @@ html.android-editor {
   display: block;
   overflow: hidden auto;
 }
+.android-editor body.planet-overview .layers > .layer-filter { display: none; }
 .android-editor body.planet-overview .android-layer-columns > .android-layer-categories { display: none; }
 .android-editor body.planet-overview .layers > .layer-filter { display: none; }
 .android-editor body.planet-overview .android-layer-columns > #layerList {
@@ -1184,12 +1215,17 @@ html.android-editor {
 .android-settings-rows button[aria-pressed=true]::after {
   background: radial-gradient(circle at 24px 50%, #143b30 4px, transparent 5px), #9cddc3;
 }
-.android-editor :is(#projectSettings,.android-settings-page):has(.android-settings-commands:not([hidden])) .dialog-actions { display: none; }
 .android-editor :is(#projectSettings,.android-settings-page) .android-settings-rows > [hidden] { display: none; }
 .android-editor dialog.android-option-picker {
   position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 9px;
   inset: auto 0 9px;
+  width: calc(100% - 20px);
   width: min(440px, calc(100% - 20px));
+  max-width: 440px;
+  max-height: 76vh;
   max-height: min(76vh, 520px); max-height: min(76dvh, 520px);
   padding: 8px 11px 11px;
   border: 1px solid #4e6874;
@@ -1298,7 +1334,7 @@ html.android-editor {
 .android-editor .inspector .side-range-controls { display: none; }
 
 /* The main tool surfaces share the drawing bar's footprint and buttons. */
-.android-editor #viewport > :is(#engineeringOptions,.android-tool-options) {
+.android-editor #viewport > :is(#engineeringOptions,#sketchOptions,.android-tool-options) {
   position: absolute;
   z-index: 20;
   left: var(--android-control-center);
@@ -1314,14 +1350,14 @@ html.android-editor {
   border-radius: 12px;
   box-sizing: border-box;
 }
-.android-editor #viewport > :is(#engineeringOptions,.android-tool-options)[hidden] { display: none; }
-.android-editor #viewport:has(:is(#engineeringOptions,.android-tool-options):not([hidden])) > .scale { visibility: hidden; }
-.android-editor #viewport:has(> :is(#engineeringOptions,.android-tool-options):not([hidden])) > .android-selection-bar {
+.android-editor #viewport > :is(#engineeringOptions,#sketchOptions,.android-tool-options)[hidden] { display: none; }
+.android-editor #viewport.android-options-visible > .scale { visibility: hidden; }
+.android-editor #viewport.android-options-visible > .android-selection-bar {
   visibility: hidden;
   pointer-events: none;
 }
-.android-editor #viewport:has(> .android-drawing-bar:not([hidden])) > .android-tool-options { bottom: 64px; }
-.android-editor #viewport > #engineeringOptions {
+.android-editor #viewport.android-drawing-active > .android-tool-options { bottom: 64px; }
+.android-editor #viewport > :is(#engineeringOptions,#sketchOptions) {
   flex-wrap: wrap;
   max-height: none;
   overflow: visible;
@@ -1336,24 +1372,24 @@ html.android-editor {
   overflow: hidden;
   clip-path: inset(50%);
 }
-.android-editor #engineeringOptions :is(.android-engineering-guides,.engineering-actions) {
+.android-editor :is(#engineeringOptions,#sketchOptions) :is(.android-engineering-guides,.engineering-actions) {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: 1px;
   margin: 0;
 }
-.android-editor #engineeringOptions :is(.android-engineering-guides,.engineering-actions) > button {
+.android-editor :is(#engineeringOptions,#sketchOptions) :is(.android-engineering-guides,.engineering-actions) > button {
   width: var(--engineering-button-width);
 }
-.android-editor #engineeringOptions .engineering-actions > #engineeringCancel {
+.android-editor :is(#engineeringOptions,#sketchOptions) .engineering-actions > :is(#engineeringCancel,[data-sketch=exit]) {
   width: var(--engineering-button-width);
   min-width: var(--engineering-button-width);
   flex: 0 0 var(--engineering-button-width);
   margin-inline-start: 4px;
   color: var(--touch-muted);
 }
-.android-editor #engineeringOptions button[data-engineering-guide].active { color: var(--touch-accent); background: #2b4b45; }
+.android-editor :is(#engineeringOptions,#sketchOptions) button:is([data-engineering-guide],[data-sketch]).active { color: var(--touch-accent); background: var(--engineering-active-surface, #2b4b45); }
 .android-editor #engineeringOptions button[data-engineering-guide=path]:not(.active) { background: var(--touch-accent); color: #17372f; }
 .android-editor #androidToolSettings { color: var(--touch-muted); margin-inline-start: 2px; }
 .android-editor .android-tool-options .android-option-content {
@@ -1457,19 +1493,27 @@ html.android-editor {
   appearance: none;
   -webkit-appearance: none;
 }
-.android-editor :is(.android-tool-settings,.android-tool-options) input[type=range]::-webkit-slider-runnable-track {
+.android-editor :is(.android-tool-settings,.android-tool-options,.sketch-brush-popup) input[type=range]::-webkit-slider-runnable-track {
   height: 4px;
   border: 0;
   border-radius: 5px;
   background: linear-gradient(90deg, var(--touch-accent) var(--opacity-value, 0%), #587078 var(--opacity-value, 0%));
 }
-.android-editor :is(.android-tool-settings,.android-tool-options) input[type=range]::-webkit-slider-thumb {
+.android-editor :is(.android-tool-settings,.android-tool-options,.sketch-brush-popup) input[type=range]::-webkit-slider-thumb {
   width: 15px;
   height: 15px;
   margin-top: -5.5px;
   border: 1px solid #244f44;
   border-radius: 50%;
   background: var(--touch-accent);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.android-editor .sketch-brush-popup > input[type=range] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   appearance: none;
   -webkit-appearance: none;
 }
@@ -1480,6 +1524,47 @@ html.android-editor {
   font: 600 12px/1.2 system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   color: #d5f3e7;
+}
+.android-editor #viewport > #sketchOptions {
+  --engineering-button-width: 26px;
+  flex-wrap: nowrap;
+  gap: 3px;
+}
+@supports (width: clamp(24px, 7.5vw, 40px)) {
+  .android-editor #viewport > #sketchOptions { --engineering-button-width: clamp(24px, 7.5vw, 40px); }
+}
+.android-editor #viewport #sketchOptions [data-sketch],
+.android-editor #viewport #androidSketchOptions button { width: var(--engineering-button-width); }
+.android-editor #viewport #sketchOptions [data-sketch=generate] {
+  width: calc(1.5 * var(--engineering-button-width));
+  color: var(--engineering-action-text, #18382d);
+  background: var(--touch-accent);
+}
+.android-editor #viewport #sketchOptions [data-sketch=generate].active {
+  background: var(--engineering-action-selected, #b6eed6);
+}
+.android-editor #sketchOptions > #androidSketchOptions { flex: 0 1 auto; min-width: 0; }
+.android-editor #androidSketchOptions .android-option-content { gap: 3px; }
+.android-editor #androidSketchOptions label { flex: 0 1 auto; }
+.android-editor #androidSketchOptions .deviation-slider {
+  width: clamp(58px, 23vw, 122px);
+  gap: 5px;
+  padding: 0 2px;
+}
+.android-editor #androidSketchOptions .sketch-slider > span { display: none; }
+.android-editor #androidSketchOptions label > select {
+  width: clamp(48px, 17vw, 75px);
+  padding-inline: 4px;
+}
+.android-editor #androidSketchOptions input[type=number] {
+  width: clamp(38px, 12vw, 58px);
+  appearance: textfield;
+}
+.android-editor #androidSketchOptions input[type=number]::-webkit-inner-spin-button { appearance: none; }
+.android-editor #androidSketchOptions .sketch-panel-hint {
+  margin: 0;
+  color: var(--touch-muted);
+  font: 11px/1.2 system-ui, sans-serif;
 }
 .android-editor .android-tool-settings :is(.fill-building-fit > span:not([data-fill-row-value],[data-fill-fit-value]),.fill-building-fit > small) { display: none; }
 
@@ -1530,7 +1615,7 @@ html.android-editor {
 .android-editor .android-tool-settings .engineering-output-layer { display: flex; align-items: center; gap: 7px; }
 .android-editor .android-tool-settings .engineering-output-layer svg { width: 18px; height: 18px; }
 @media (orientation: portrait) {
-  .android-editor .workspace:is(.android-left-open,.android-right-open) #viewport > :is(#engineeringOptions,.android-tool-options) {
+  .android-editor .workspace:is(.android-left-open,.android-right-open) #viewport > :is(#engineeringOptions,#sketchOptions,.android-tool-options) {
     visibility: hidden;
   }
 }
@@ -1588,11 +1673,11 @@ html.android-editor {
   pointer-events: auto;
 }
 .android-editor #engineeringOptions .engineering-actions > button[data-engineering-guide]:not(:disabled) {
-  color: #18382d;
+  color: var(--engineering-action-text, #18382d);
   background: var(--touch-accent);
 }
 .android-editor #engineeringOptions .engineering-actions > button[data-engineering-guide].active {
-  background: #b6eed6;
+  background: var(--engineering-action-selected, #b6eed6);
 }
 .android-editor #viewport .android-tool-options :is(.platform-shape-controls, .platform-lock-actions[data-android-compact]) {
   display: flex;
@@ -1768,29 +1853,30 @@ html.android-editor {
 }
 .android-editor .android-tool-settings-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 
-.android-editor #viewport > .android-tool-options:has([data-panel=fill], #turnoutNumber) {
-  --compact-tool-width: clamp(28px, 8vw, 40px);
+.android-editor #viewport > .android-tool-options.android-dense-options {
   gap: 2px;
 }
-.android-editor #viewport .android-tool-options:has([data-panel=fill], #turnoutNumber) button {
-  width: var(--compact-tool-width);
+.android-editor #viewport .android-tool-options.android-dense-options button {
+  width: 32px;
+  width: clamp(28px, 8vw, 40px);
 }
-.android-editor .android-tool-options :is([data-panel=fill], [data-panel=railway]:has(#turnoutNumber)) {
+.android-editor .android-tool-options.android-dense-options > .android-option-content {
   gap: 2px;
 }
 .android-editor .android-tool-options [data-panel=fill] label > select,
 .android-editor .android-tool-options #turnoutNumber {
+  width: 68px;
   width: clamp(53px, 19vw, 126px);
   max-width: 100%;
 }
 .android-editor .android-tool-options #turnoutRadius {
+  width: 50px;
   width: clamp(43px, 14vw, 76px);
   max-width: 100%;
   appearance: textfield;
 }
 .android-editor .android-tool-options #turnoutRadius::-webkit-inner-spin-button { appearance: none; }
-.android-editor .android-tool-options [data-panel=fill] label,
-.android-editor .android-tool-options [data-panel=railway]:has(#turnoutNumber) label {
+.android-editor .android-tool-options.android-dense-options label {
   flex: 0 1 auto;
 }
 
@@ -2125,7 +2211,7 @@ html.android-editor {
   color: var(--touch-muted);
   min-width: 0;
 }
-.android-editor .android-property-group > label :is(input:not([type=checkbox]),select,textarea),
+.android-editor .android-property-group > label:not(.sketch-slider) :is(input:not([type=checkbox]),select,textarea),
 .android-editor #androidRenameValue {
   box-sizing: border-box;
   width: 100%;
@@ -2137,6 +2223,12 @@ html.android-editor {
   background-color: #142b34;
   color: var(--touch-ink);
 }
+.android-editor body #androidRename {
+  max-height: 76vh;
+  max-height: min(76vh, 560px);
+  max-height: min(76dvh, 560px);
+}
+.android-editor #androidRename > #androidRenameValue { flex: none; }
 .android-editor #androidRename .name-generator-options { margin-block: 6px; }
 .android-editor #androidRename .name-generator-results { display: grid; gap: 4px; }
 @media (orientation: landscape) {
@@ -2422,7 +2514,7 @@ html.android-editor {
 .android-editor .android-settings-page .dialog-heading .dialog-close svg { width: 22px; height: 22px; }
 .android-editor :is(.android-settings-page,.android-compact-form) .dialog-heading:focus { outline: none; }
 .android-editor .android-settings-page :is(.form-tabs,.form-tab-panel) { scrollbar-width: thin; }
-.android-editor .android-settings-page .form-scroll:not(:has(.form-tabs)) {
+.android-editor .android-settings-page .form-scroll:not(.form-scroll-tabbed) {
   display: block;
   overflow: auto;
   padding: 12px;

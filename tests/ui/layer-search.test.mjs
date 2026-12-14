@@ -7,9 +7,24 @@ import { settings, validateSettings } from '../../src/editor/state/settings.js';
 import { interfaceSettingFields } from '../../src/editor/state/interface-components.js';
 import { projectSettingFields, shortcutSettingFields } from '../../src/editor/ui/project-settings.js';
 import { operationHint } from '../../src/editor/ui/operation-hints.js';
-import { layerMarkup } from '../../src/editor/ui/editor-ui.js';
+import { layerMarkup, layerTabGroups, layerTabsMarkup } from '../../src/editor/ui/editor-ui.js';
 
 const markup = (p, query) => layerMarkup(p, {query, hidden:new Set(), locked:new Set(), expanded:new Set()});
+test('pictures have their own category even when empty and remain searchable by filename', () => {
+  const project = createProject();
+  const view = { hidden: new Set(), locked: new Set() };
+  const tabs = layerTabsMarkup(layerTabGroups(project), '图片');
+  assert.match(tabs, /data-layer-tab="图片" aria-pressed="true"/);
+  assert.match(tabs, /data-layer-tab="__all__"/);
+  assert.doesNotMatch(tabs, /<em>/);
+  assert.match(layerMarkup(project, { ...view, focusGroup: '图片' }), /暂无图片/);
+
+  project.references.push({ id: 'harbour', name: 'Harbour.png' });
+  assert.deepEqual(layerTabGroups(project, { query: 'harbour.png' }), ['__all__', '图片']);
+  assert.match(layerMarkup(project, { ...view, focusGroup: '图片' }), /data-reference-layer="harbour"/);
+  assert.doesNotMatch(layerMarkup(project, { ...view, focusGroup: '路网' }), /data-reference-layer|data-expand/);
+  assert.match(layerMarkup(project, { ...view, focusGroup: '__all__' }), /data-reference-layer="harbour"/);
+});
 test('Chinese, pinyin and English layer search work by default', () => {
   const p = createProject();
   for (const query of ['国家', 'guo', 'GUO JIA', 'country'])

@@ -1,6 +1,6 @@
 {
   "name": "ofmp",
-  "version": "1.0.2",
+  "version": "1.0.5",
   "description": "Open Fictional Map Pointer",
   "private": true,
   "license": "MIT",
@@ -88,9 +88,15 @@
     "test:planet-interleaved-archive": "electron scripts/desktop/desktop-planet-interleaved-archive.cjs"
   },
   "devDependencies": {
+    "@babel/core": "^7.29.17",
+    "@babel/preset-env": "^7.29.17",
     "@electron/packager": "^18.3.6",
     "acorn": "^8.15.0",
-    "electron": "^40.0.0"
+    "core-js-bundle": "^3.51.0",
+    "electron": "^40.0.0",
+    "postcss": "^8.5.34",
+    "postcss-preset-env": "^10.6.1",
+    "systemjs": "^6.15.1"
   },
   "dependencies": {
     "fflate": "^0.8.2",
@@ -98,6 +104,7 @@
     "pdfjs-dist": "^4.10.38",
     "polygon-clipping": "^0.15.7",
     "proj4": "^2.19.10",
+    "sharp": "0.34.5",
     "three": "^0.180.0"
   }
 }

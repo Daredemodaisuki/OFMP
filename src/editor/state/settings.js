@@ -60,6 +60,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   quickPreviewLineToArc: true,
   smartRoadAllTypes: false,
   simplifyTolerance: 0.2,
+  autoSimplifyTolerance: 0.2,
   smoothTolerance: 10,
   objectDragModifier: 'shift',
   drawSnapModifier: 'ctrl',
@@ -129,6 +130,16 @@ export function simplifyTolerance(project) {
 export function rememberSimplifyTolerance(project, value) {
   if (!validSimplifyTolerance(value) || simplifyTolerance(project) === value) return false;
   (project.extensions.display ??= {}).simplifyTolerance = value;
+  return true;
+}
+export function autoSimplifyTolerance(project) {
+  // Older projects only have the manual field. Do not inherit it for generated paths.
+  const value = Number(project.extensions?.display?.autoSimplifyTolerance);
+  return validSimplifyTolerance(value) ? value : DEFAULT_SETTINGS.autoSimplifyTolerance;
+}
+export function rememberAutoSimplifyTolerance(project, value) {
+  if (!validSimplifyTolerance(value) || autoSimplifyTolerance(project) === value) return false;
+  (project.extensions.display ??= {}).autoSimplifyTolerance = value;
   return true;
 }
 const retiredDisplayFallbacks = Object.freeze(Object.fromEntries(
@@ -341,6 +352,8 @@ const nodeKeySettings = ['tapInsertNodeKey', 'tapMoveNodeKey'];
 const settingsError = (_, message) => { throw Error(message); };
 const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const numericRanges = {
+  sketchPixelSize: [0.01, 1000],
+  sketchOpacity: [0, 100],
   arrowMinZoom: [0, 24],
   autosaveMinutes: [1, 120],
   smoothTolerance: [0.1, 1000000],
@@ -352,11 +365,14 @@ const numericRanges = {
 export function validateSettings(v, invalid = settingsError) {
   if (v.renderQuality !== undefined && !Object.hasOwn(RENDER_QUALITY_SCALE, v.renderQuality))
     invalid('renderQuality', '渲染质量设置无效');
+  if (v.freehandDetail !== undefined && !['smooth', 'balanced', 'detail'].includes(v.freehandDetail))
+    invalid('freehandDetail', '手绘路径精细度设置无效');
   for (const [key, [min, max]] of Object.entries(numericRanges))
     if (v[key] !== undefined && (!Number.isFinite(v[key]) || v[key] < min || v[key] > max))
       invalid(key, '项目设置数值无效：' + key);
-  if (v.simplifyTolerance !== undefined && !validSimplifyTolerance(v.simplifyTolerance))
-    invalid('simplifyTolerance', '项目设置数值无效：simplifyTolerance');
+  for (const key of ['simplifyTolerance', 'autoSimplifyTolerance'])
+    if (v[key] !== undefined && !validSimplifyTolerance(v[key]))
+      invalid(key, '项目设置数值无效：' + key);
   for (const key of [
     ...INTERFACE_COMPONENTS.filter(c => c.id).map(c => c.id),
     ...INTERFACE_COMPONENTS.flatMap(c => (c.fields || []).filter(f => f.type === 'checkbox').map(f => f.id)),
@@ -433,7 +449,7 @@ export function repairSavedSettings(value, onRepair) {
     const current = owner[key];
     if (typeof current === 'string' && current.trim() && Number.isFinite(Number(current))) owner[key] = Number(current);
   };
-  for (const key of [...Object.keys(numericRanges), 'simplifyTolerance']) decodeNumber(value, key);
+  for (const key of [...Object.keys(numericRanges), 'simplifyTolerance', 'autoSimplifyTolerance']) decodeNumber(value, key);
   if (record(value.minZoom)) for (const key of Object.keys(value.minZoom)) decodeNumber(value.minZoom, key);
   if (record(value.shortcuts)) for (const key of Object.keys(value.shortcuts))
     value.shortcuts[key] = normalizeSavedBinding(value.shortcuts[key]);

@@ -11,7 +11,7 @@ import {copyEngineering,importEngineering} from '../editor/model/engineering-sto
 import {administrativePlaceId,isAdministrativeRelation,isLegacyAdministrativeRelation} from '../editor/model/administrative-semantics.js';
 import {memberId} from '../editor/model/relation-model.js';
 import {relationTypeOf} from '../editor/model/relation-catalog.js';
-import {cropAffineReference} from './svg-reference-crop.js';
+import {clipPlanarReference, cropAffineReference} from './svg-reference-crop.js';
 import { lockNewRailway } from '../editor/model/railway-lock.js';
 import { importScatterCoverage, localScatterCoverage } from './scatter-coverage.js';
 import { isRoad } from '../editor/model/catalog.js';
@@ -860,7 +860,9 @@ export function cropMap(source, box) {
   for (const original of source.references) {
     for (const offset of box.x + box.w > world ? [0, world] : [0]) {
       if (matchedPlacement && !offset && !original.projectionMesh && !box.polarPolygon) {
-        const reference = structuredClone(original);
+        const clipped = clipPlanarReference(original, box);
+        if (!clipped) continue;
+        const reference = structuredClone(clipped);
         reference.x -= box.x;
         reference.y -= box.y;
         if (reference.clipPolygon) reference.clipPolygon = reference.clipPolygon.map(point =>

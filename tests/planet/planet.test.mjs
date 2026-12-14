@@ -11,7 +11,7 @@ import { placementBox, importMap, cropMap, selectionBox } from "../../src/planet
 import { referenceVisible, referenceOpacity } from "../../src/editor/model/reference-layer.js";
 import { addBridgeSpan } from "../../src/editor/geometry/bridges.js";
 import { drawing, exportSVG } from "../../src/editor/render/render.js";
-import { archivePlanetEdits, planetWindow, planetAtlasSummary, replacePlanetArea } from "../../src/planet/atlas.js";
+import { archivePlanetEdits, planetVectorData, planetWindow, planetAtlasSummary, replacePlanetArea } from "../../src/planet/atlas.js";
 import { deriveSmartProject } from "../../src/smart-roads/model/derived-project.js";
 import { detachRoadPart } from "../../src/smart-roads/model/detach-part.js";
 
@@ -124,6 +124,25 @@ test('schemaVersion 5 planet files migrate to the layered format without touchin
     .flatMap((feature) => Object.keys(feature.tags || {}));
   assert.deepEqual(savedTags.filter((key) => key.startsWith('osm:')), []);
   assert.equal(JSON.stringify(saved).includes('"osm:osm:'), false);
+});
+
+test('legacy atlas parking markers render without losing their position', () => {
+  const planet = createPlanet();
+  const point = projectCoordinate(0, 0, planet.extensions.planet);
+  const marker = addFeature(planet, 'custom_point', [point]);
+  archivePlanetEdits(planet);
+  const record = planet.extensions.planetAtlas.features[marker.id];
+  record.category = 'parking_point';
+  const node = record.nodes[0];
+  const position = [...planet.extensions.planetAtlas.nodes[node]];
+
+  const restored = validateProject(JSON.parse(JSON.stringify(planet)), { tolerant: true });
+  const box = { x: point.x - 100, y: point.y - 100, w: 200, h: 200 };
+  const tile = planetVectorData(restored, box, { projection: restored.extensions.planet, layoutScale: 10 });
+  const rendered = tile.extensions.planetAtlas.features[marker.id];
+  assert.equal(rendered.category, 'custom_point');
+  assert.equal(rendered.extensions.retiredFacility, 'parking_point');
+  assert.deepEqual(tile.extensions.planetAtlas.nodes[node], position);
 });
 
 test('facility coverage survives dateline import, overlapping local edits, reset and extraction', () => {
@@ -1001,8 +1020,10 @@ test('edited pixels from a local materialization never inherit the full basemap 
   };
   replacePlanetArea(p, local, box);
   const edited = Object.values(p.extensions.planetAtlas.references)
-    .find((item) => item.sourceReferenceId === 'world-raster');
+    .find((item) => item.id !== 'world-raster');
   assert.ok(edited);
+  assert.equal(edited.sourceReferenceId, edited.id);
+  assert.equal(p.extensions.planetAtlas.references['world-raster'].geographicCutouts, undefined);
   assert.equal(edited.data, reference.data);
   assert.ok(edited.geoBounds.east - edited.geoBounds.west < 11);
   assert.ok(edited.geoBounds.north - edited.geoBounds.south < 9);
@@ -1156,8 +1177,10 @@ test('rotated and sheared edited raster uses its local transformed geographic fo
   replacePlanetArea(p, local, box);
   const original=p.extensions.planetAtlas.references.editable;
   assert.equal(original.data,'data:image/png;base64,ORIGINAL','local transform must preserve the source outside its window');
-  const patch=Object.values(p.extensions.planetAtlas.references).find(r=>r.id!=='editable'&&r.sourceReferenceId==='editable');
+  const patch=Object.values(p.extensions.planetAtlas.references).find(r=>r.id!=='editable');
   assert.ok(patch,'the transformed local raster is a separate patch');
+  assert.equal(patch.sourceReferenceId, patch.id);
+  assert.equal(original.geographicCutouts, undefined);
   const bounds = patch.geoBounds;
   assert.ok(Math.abs(bounds.west - Math.min(...corners.map((point) => point.longitude))) < 1e-7);
   assert.ok(Math.abs(bounds.east - Math.max(...corners.map((point) => point.longitude))) < 1e-7);

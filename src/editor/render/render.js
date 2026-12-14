@@ -1,10 +1,13 @@
 import { canvasColor } from '../model/style-theme.js';
 import { areaIconAnchor, areaIconVisible } from './area-icon.js';
+import { iconBounds, iconSvgBox, rejectedIcons } from './icon-placement.js';
 import { embeddedSvg } from './svg-embed.js';
 import { styleLayoutScale } from './style-zoom.js';
 import { renderFields } from './entry.js';
 import {withDisplayZoom}from '../state/display-zoom.js';
 import {sharedOutlinePlan}from'./shared-outline.js';
+import { vectorExclusion } from './vector-exclusion.js';
+import { lineBuffer } from '../../building/src/parcel-geometry.mjs';
 import {areaOutlinePaths}from'./area-outline.js';
 import { displayCarriageways } from '../../smart-roads/model/display-carriageways.js';
 import { joinedRoadEnds, RoadTerminalIndex } from './junction-terminals.js';
@@ -324,9 +327,8 @@ function secondaryStroke(p, f, width, scale, viewport) {
     scale,
   );
 }
-function strokePath(p, f, width, color, dash = null, extend = 0, scale = 1) {
-  const s = featureStyle(p, f, scale),
-    points = f.nodes.map((id) => p.nodes[id]);
+function strokePoints(p, f, width, extend, scale) {
+  const points = f.nodes.map((id) => p.nodes[id]);
   let displaced = false;
   // Subpixel overlap at internal structure boundaries prevents a white seam
   // after dragging the shared bridge/ground or tunnel/ground node.
@@ -352,17 +354,21 @@ function strokePath(p, f, width, color, dash = null, extend = 0, scale = 1) {
           displaced = true;
         }
       }
+  return { points, displaced };
+}
+function strokeEnds(f, s, points) {
+  if (points.length < 2 || ['bridge', 'tunnel'].includes(f.structure)) return [];
+  return [
+    [points[0], points[1], 'startCap'],
+    [points.at(-1), points.at(-2), 'endCap'],
+  ].map(([q, r, key]) => ({ q, r, cap: f._terminalCaps?.[key] || s[key] || 'round' }));
+}
+function strokePath(p, f, width, color, dash = null, extend = 0, scale = 1) {
+  const { points, displaced } = strokePoints(p, f, width, extend, scale);
   const paint = (d, extra = '') => `<path d="${d}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linecap="butt" stroke-linejoin="round" ${extra}/>`;
   let result = dash ? dashedPaths(points, dash, width, scale, paint) :
     paint(displaced || f.geometry !== 'line' || f.holes?.length ? fromPoints(points) : pathData(p, f));
-  if (points.length < 2) return result;
-  for (const [at, other, key] of [
-    [0, 1, 'startCap'],
-    [points.length - 1, points.length - 2, 'endCap'],
-  ]) {
-    const cap = ['bridge', 'tunnel'].includes(f.structure) ? 'butt' : f._terminalCaps?.[key] || s[key] || 'round',
-      q = points[at],
-      r = points[other];
+  for (const { cap, q, r } of strokeEnds(f, featureStyle(p, f, scale), points)) {
     if (cap === 'round') result += `<circle cx="${q.x}" cy="${q.y}" r="${width / 2}" fill="${esc(color)}"/>`;
     if (cap === 'square') {
       const angle = (Math.atan2(q.y - r.y, q.x - r.x) * 180) / Math.PI;
@@ -370,6 +376,34 @@ function strokePath(p, f, width, color, dash = null, extend = 0, scale = 1) {
     }
   }
   return result;
+}
+
+function strokeRegion(p, f, width, scale) {
+  const { points } = strokePoints(p, f, width, 0, scale);
+  const radius = width / 2;
+  if (!(radius > 0)) return [];
+  // Match the stroke and its separately painted SVG caps. The subdivision
+  // error is bounded in output pixels even for close PDF zooms.
+  const tolerance = Math.max(0.001, Math.min(0.05, 0.015 / scale));
+  const region = lineBuffer(points, radius, { startCap: 'butt', endCap: 'butt', arcTolerance: tolerance });
+  for (const { cap, q, r } of strokeEnds(f, featureStyle(p, f, scale), points)) {
+    if (cap === 'round') {
+      const count = Math.max(12, Math.ceil(Math.PI / Math.acos(1 - Math.min(1, tolerance / radius))));
+      region.push([Array.from({ length: count }, (_, i) => {
+        const angle = 2 * Math.PI * i / count;
+        return [q.x + radius * Math.cos(angle), q.y + radius * Math.sin(angle)];
+      })]);
+    }
+    if (cap === 'square') {
+      const angle = Math.atan2(q.y - r.y, q.x - r.x);
+      const dx = Math.cos(angle) * radius, dy = Math.sin(angle) * radius;
+      region.push([[
+        [q.x + dy, q.y - dx], [q.x + dx + dy, q.y + dy - dx],
+        [q.x + dx - dy, q.y + dy + dx], [q.x - dy, q.y + dx],
+      ]]);
+    }
+  }
+  return region;
 }
 function casing(p, f, scale, viewport) {
   if (f.extensions?.displaySurfaceOnly) return '';
@@ -523,6 +557,10 @@ function roadStroke(p, f, scale, layoutScale, viewport, renderCasing) {
   }
   return markup;
 }
+function pointIconSvg(style, categoryId) {
+  return style.iconSvg || mapSymbol(categoryId, esc(style.color));
+}
+
 function icon(p, f, scale, anchor = null, style = null, symbolCategory = f.category) {
   const q = anchor || p.nodes[f.nodes[0]],
     s = style || featureStyle(p, f, scale);
@@ -538,9 +576,8 @@ function icon(p, f, scale, anchor = null, style = null, symbolCategory = f.categ
           : `<circle r="${size}" fill="${color}" data-icon-shape="circle"/>`;
     return `<g data-map-symbol="${esc(f.category)}">${mark}</g>`;
   };
-  let mark = shape !== 'custom' ? simpleMark() : s.iconSvg
-    ? inlineIconSvg(s.iconSvg, symbolCategory, s.iconSizePx, s.color, f.id)
-    : inlineIconSvg(mapSymbol(symbolCategory, esc(s.color)), symbolCategory, s.iconSizePx, s.color, f.id);
+  let mark = shape !== 'custom' ? simpleMark() :
+    inlineIconSvg(pointIconSvg(s, symbolCategory), symbolCategory, s.iconSizePx, s.color, f.id);
   if (!mark) {
     if (f.category === 'tree')
       mark =
@@ -569,19 +606,7 @@ function inlineIconSvg(svg, categoryId = '', sizePx = null, color = null, namesp
   if (color && !/\bcurrentColor\b/i.test(text) && fillColors.length === 1)
     text = text.replace(/\bfill\s*=\s*(["'])(#[\da-f]{3,8})\1/gi, `fill="${esc(color)}"`);
   const root = text.match(/^<svg\b([^>]*)>/i)?.[1] || '';
-  const viewBox = root
-    .match(/\bviewBox\s*=\s*(["'])([^"']+)\1/i)?.[2]
-    ?.trim()
-    .split(/[\s,]+/)
-    .map(Number);
-  const width = Number(root.match(/\bwidth\s*=\s*(["'])([^"']+)\1/i)?.[2]);
-  const height = Number(root.match(/\bheight\s*=\s*(["'])([^"']+)\1/i)?.[2]);
-  const box =
-    viewBox?.length === 4 && viewBox.every(Number.isFinite)
-      ? viewBox
-      : Number.isFinite(width) && Number.isFinite(height)
-        ? [0, 0, width, height]
-        : null;
+  const box = iconSvgBox(svg);
   // Point symbols are authored in SVG viewBox coordinates (whose origin is
   // normally the top-left). The feature coordinate is the anchor, so move the
   // symbol's visual centre to (0, 0) before the outer point translation.
@@ -694,6 +719,7 @@ function drawProject(
     appendingPoints = false,
     flushSmartDraftEnds = false,
     administrativeBoundaryNames = false,
+    vectorClips = false,
   } = {},
 ) {
   const originalVisible = visible;
@@ -806,12 +832,53 @@ function drawProject(
     if(!inlineTextMarks.has(feature.id))inlineTextMarks.set(feature.id,[]);
     inlineTextMarks.get(feature.id).push(mark);
   }
+  const paintOpacity = (feature) => {
+    const opacity = feature.category ? featureOpacity(p, feature) : 1;
+    return featureOpacityOverride ? featureOpacityOverride(feature, p, opacity) : opacity;
+  };
   const paint = (f, markup) => {
     const feature = byId.get(f.id) || f;
-    const baseOpacity = feature.category ? featureOpacity(p, feature) : 1,
-      opacity = featureOpacityOverride ? featureOpacityOverride(feature, p, baseOpacity) : baseOpacity;
+    const opacity = paintOpacity(feature);
     return layerWrap(feature,opacity < 1 ? `<g opacity="${opacity}">${markup}</g>` : markup);
   };
+  const areaIcons = [], pointIcons = [], collisionCandidates = [];
+  const addIconCandidate = (feature, style, anchor, size, svg, outline = 0, fallbackHeight = size) => {
+    const mode = style.iconCollision;
+    if ((mode !== 'layer' && mode !== 'cross') || paintOpacity(feature) <= 0) return;
+    const box = iconBounds(anchor, scale, size, svg, outline, fallbackHeight);
+    if (box) collisionCandidates.push({
+      box, id: feature.id, category: feature.category, mode,
+      priority: mode === 'cross' ? Number(style.iconCollisionPriority) || 0 : 0,
+    });
+  };
+  for (const feature of originals) {
+    if (feature.geometry === 'line' || !entry.geometryVisible.has(feature.id)) continue;
+    const style = featureStyle(p, feature, scale);
+    if (feature.geometry === 'point') {
+      const anchor = p.nodes[feature.nodes[0]];
+      if (!anchor || (style.iconVisible ?? !isLabelFeature(feature)) !== true || Number(style.opacity ?? 1) <= 0) continue;
+      pointIcons.push(feature);
+      if (style.iconCollision !== 'layer' && style.iconCollision !== 'cross') continue;
+      const custom = !style.iconShape || style.iconShape === 'custom';
+      const svg = custom ? pointIconSvg(style, feature.category) : '';
+      const tree = custom && !svg && feature.category === 'tree';
+      const railCrossing = custom && !svg && feature.category === 'rail_crossing';
+      const size = tree || railCrossing ? 10 : svg ? Number(style.iconSizePx) : Number(style.iconSizePx ?? 4);
+      addIconCandidate(feature, style, anchor, size, svg, Math.max(0, Number(style.iconStrokeWidthPx) || 0),
+        tree ? 14 : size);
+    } else if (feature.geometry === 'polygon' && !waterClipOnly?.has(feature.id)) {
+      const marker = style.areaIcon;
+      if (!areaIconVisible(p, feature, marker, zoom)) continue;
+      const size = marker.sizePx || 14;
+      const anchor = areaIconAnchor(p, feature, size / scale, geometryRevision ?? revision);
+      if (!anchor) continue;
+      areaIcons.push({ feature, anchor, marker, size, color: marker.color || style.color || '#666666' });
+      addIconCandidate(feature, style, anchor, size, marker.svg);
+    }
+  }
+  const iconCollisions = rejectedIcons(collisionCandidates, scale);
+  const inlineIconIds = new Set(highPlane ? [] : pointIcons
+    .filter(f => planeOf(f) !== 'marker' && !iconCollisions.has(f.id)).map(f => f.id));
   const smartClips = { ids: new Map(), markup: '' };
   const paintGeometry = (f, markup) => {
     if (railwayLockMode === 'platform' && isRail(f.category) && f.geometry === 'line')
@@ -835,7 +902,7 @@ function drawProject(
     referenceVisibleOverride ||
     referenceOpacityOverride
       ? null
-      : JSON.stringify([geometryRevision, sourceTile.bounds, scale, layoutScale, viewport, references, background, railwayEditing,railwayLockMode]);
+      : JSON.stringify([geometryRevision, sourceTile.bounds, scale, layoutScale, viewport, references, background, railwayEditing, railwayLockMode, [...inlineIconIds]]);
   const savedPaint = paintKey && engine.retainedPaint;
   let retainedGeometryPlan=savedPaint?.plan||null;
   let roadBands = savedPaint?.roadBands;
@@ -941,20 +1008,29 @@ function drawProject(
     // The fusion footprint is the very same stroke as the visible deck,
     // including its independently resolved terminal caps. A round mask for
     // a butt-ended branch erases the through road beyond the actual junction.
-    const maskPaths=fuseGround||onGroundCasingPaths?groundRoads.map(f=>`<g data-ground-mask="${esc(f.id)}">${strokePath(p,f,lineWidth(p,f,scale),'black','',0,scale)}</g>`):[];
+    const maskPaths = (fuseGround && !vectorClips) || onGroundCasingPaths
+      ? groundRoads.map(f => `<g data-ground-mask="${esc(f.id)}">${strokePath(p, f, lineWidth(p, f, scale), 'black', '', 0, scale)}</g>`)
+      : [];
     onGroundCasingPaths?.(maskPaths);
     // Ground roads have a shared edge plane even when a building or another
     // height plane occurs between their fills. Mask every ground casing by
     // the ground surfaces; fill ordering continues to use physical height.
     if(fuseGround){
-      const region=paintViewport||viewport||{x:0,y:0,w:p.extent.width,h:p.extent.height},
-        x=region.x,y=region.y,w=region.w??region.x2-x,h=region.h??region.y2-y,
-        white=`M${x} ${y}h${w}v${h}h${-w}Z`;
-      parts.push(`<defs><mask id="ground-casing-fusion" maskUnits="userSpaceOnUse" x="${x}" y="${y}" width="${w}" height="${h}"><path d="${white}" fill="white"/>${maskPaths.join('')}</mask></defs>`);
+      const region=paintViewport||viewport||{x:0,y:0,w:p.extent.width,h:p.extent.height};
+      const { x, y } = region, w = region.w ?? region.x2 - x, h = region.h ?? region.y2 - y;
+      const definition = vectorClips
+        ? vectorExclusion('ground-casing-fusion', { x, y, w, h }, groundRoads.flatMap(f => strokeRegion(p, f, lineWidth(p, f, scale), scale)))
+        : `<mask id="ground-casing-fusion" maskUnits="userSpaceOnUse" x="${x}" y="${y}" width="${w}" height="${h}"><path d="M${x} ${y}h${w}v${h}h${-w}Z" fill="white"/>${maskPaths.join('')}</mask>`;
+      parts.push(`<defs>${definition}</defs>`);
     }
     const patternDefs = [],
       patternIds = new Map();
-    const outlines=sharedOutlinePlan(p,features,scale,{width:f=>lineWidth(p,f,scale),path:f=>pathData(p,f),lineFootprint:f=>strokePath(p,f,lineWidth(p,f,scale),'black','',0,scale),ownerId:renderObjectId,viewport:paintViewport||viewport,paintContext});
+    const outlines=sharedOutlinePlan(p,features,scale,{
+      width:f=>lineWidth(p,f,scale),path:f=>pathData(p,f),
+      lineFootprint:f=>strokePath(p,f,lineWidth(p,f,scale),'black','',0,scale),
+      lineRegion: vectorClips ? f => strokeRegion(p, f, lineWidth(p, f, scale), scale) : null,
+      ownerId:renderObjectId,viewport:paintViewport||viewport,paintContext,
+    });
     if(outlines.defs)parts.push(outlines.defs);
     const patternKeys = new WeakMap();
     const polygonFill = (style) => {
@@ -1027,7 +1103,7 @@ function drawProject(
         return caps ? { ...feature, _terminalCaps: caps } : feature;
       });
       const fused = ordinary && fuseGround && group.some(f => groundIds.has(f.id));
-      const casingHeader = fused ? '<g data-ground-casings="true" mask="url(#ground-casing-fusion)">' : '';
+      const casingHeader = fused ? `<g data-ground-casings="true" ${vectorClips ? 'clip-path' : 'mask'}="url(#ground-casing-fusion)">` : '';
       if (fused) parts.push(casingHeader);
       const casingStart = parts.length;
       for (const feature of continuousGroup)
@@ -1105,7 +1181,7 @@ function drawProject(
         parts.push(layerWrap(f,paintGeometry(f, markup)));
       } else if (f.geometry === 'point') {
         if(inlineText(f))for(const[index,mark]of(inlineTextMarks.get(f.id)||[]).entries())parts.push(paint(f,decoration(mark,scale,index)));
-        if(!highPlane&&planeOf(f)!=='marker')parts.push(paint(f,icon(p,f,scale)));
+        if(inlineIconIds.has(f.id))parts.push(paint(f,icon(p,f,scale)));
       }
       else if (road(f)) band = emitRoadGroup(roadGroupOf.get(f));
       else {
@@ -1135,18 +1211,13 @@ function drawProject(
   // Area symbols are cartographic markers, independent of their fill plane.
   // Emit them with the point overlay so buildings, roads and later land fills
   // cannot cover them. Text still uses the normal label collision pass.
-  const areaMarks=originals.filter(f=>f.geometry==='polygon'&&!waterClipOnly?.has(f.id)&&
-    (!entry.geometryVisible||entry.geometryVisible.has(f.id))).flatMap(f=>{
-    const style=featureStyle(p,f,scale),marker=style.areaIcon;
-    if(!areaIconVisible(p,f,marker,osmZoom(scale)))return [];
-    const anchor=areaIconAnchor(p,f,(marker.sizePx||14)/scale,geometryRevision??revision);
-    if (!anchor) return [];
-    const color = marker.color || style.color || '#666666';
-    const svg = inlineIconSvg(marker.svg, f.category, marker.sizePx || 14, color, f.id);
+  const areaMarks=areaIcons.flatMap(({feature:f, anchor, marker, size, color})=>{
+    if (iconCollisions.has(f.id)) return [];
+    const svg = inlineIconSvg(marker.svg, f.category, size, color, f.id);
     return svg ? [paint(f, `<g data-area-icon="${esc(f.id)}" opacity="${Number(marker.opacity ?? 1)}" color="${esc(color)}" transform="translate(${anchor.x} ${anchor.y}) scale(${1 / scale})"><g data-id="${esc(renderObjectId(f))}">${svg}</g></g>`)] : [];
   });
-  const points = originals
-    .filter((f) => f.geometry === 'point' && (highPlane || planeOf(f)==='marker') && (!entry.geometryVisible || entry.geometryVisible.has(f.id)))
+  const points = pointIcons
+    .filter((f) => (highPlane || planeOf(f)==='marker') && !iconCollisions.has(f.id))
     .sort(
       (a, b) =>
         comparePaintAtZoom(a, b) ||
@@ -1182,7 +1253,7 @@ function drawProject(
   sceneParts?.({
     geometry: streamSceneParts && retainedGeometryPlan ? null : geometryMarkup + '</g>',
     decorations: streamSceneParts ? null : decorations,
-    geometryPlan: retainedGeometryPlan, bottom,
+    geometryPlan: retainedGeometryPlan, bottom, iconCollisions,
     ...(streamSceneParts ? { decorationItems, roadBands } : {}),
   });
   if (onStage) onStage('decorations', performance.now());

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, screen, clipboard, nativeTheme, globalShortcut } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 // Keep Chromium's normal Windows compositor enabled. Earlier builds forced a
 // software/GPU-disabled path, which can lose its backing surface after a
 // minimize, Alt-Tab, or display change and leave the editor black.
@@ -125,23 +126,25 @@ async function createEditorWindow() {
 }
 
 async function configureEditorWindow(win, welcome) {
-  const repaint = () => {
+  let repaintTimer;
+  const repaintSurface = () => {
     if (win.isDestroyed()) return;
     win.webContents.invalidate?.();
     win.webContents.send('window-restored');
-    // Windows can emit focus before its compositor has recreated the surface.
-    // A second invalidation on the following frame reliably repaints both the
-    // SVG map and the HTML toolbars without reloading the user's project.
-    setTimeout(() => {
-      if (!win.isDestroyed()) {
-        win.webContents.invalidate?.();
-        win.webContents.send('window-restored');
-      }
+  };
+  const repaint = () => {
+    if (repaintTimer === undefined) repaintSurface();
+    // Repaint again after the native surface has settled. Focus and window
+    // state events can arrive together while the surface is being recreated.
+    clearTimeout(repaintTimer);
+    repaintTimer = setTimeout(() => {
+      repaintTimer = undefined;
+      repaintSurface();
     }, 120);
   };
-  win.on('focus', repaint);
-  win.on('show', repaint);
-  win.on('restore', repaint);
+  for (const event of ['focus', 'show', 'restore', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
+    win.on(event, repaint);
+  win.once('closed', () => clearTimeout(repaintTimer));
   let closing = false,
     allowClose = false,
     closeTimer,
@@ -234,7 +237,9 @@ ipcMain.handle('snapshot-create', (_, { id, name, data }) => versions.createSnap
 ipcMain.handle('snapshot-read', (_, { id, snapshot }) => versions.readSnapshot(id, snapshot));
 ipcMain.handle('snapshot-delete', (_, { id, snapshot }) => versions.deleteSnapshot(id, snapshot));
 ipcMain.handle('save', async (_, { name, data }) => {
-  if (typeof name !== 'string' || typeof data !== 'string') throw Error('Invalid file');
+  if (typeof name !== 'string' || (typeof data !== 'string' && !(data instanceof Uint8Array)))
+    throw Error('Invalid file');
+  if (name.endsWith('.ofmp') && typeof data !== 'string') throw Error('Invalid project');
   const result = await dialog.showSaveDialog(win, { defaultPath: path.basename(name) });
   if (result.canceled) return false;
   if (name.endsWith('.ofmp')) {
@@ -243,10 +248,41 @@ ipcMain.handle('save', async (_, { name, data }) => {
   } else
     await atomicWrite(
       result.filePath,
-      /^data:(?:image\/(?:png|jpeg|webp|tiff)|application\/(?:pdf|zip));base64,/.test(data)
+      typeof data === 'string' && /^data:(?:image\/(?:png|jpeg|webp|tiff)|application\/(?:pdf|zip));base64,/.test(data)
         ? Buffer.from(data.slice(data.indexOf(',') + 1), 'base64') : data,
     );
   return true;
+});
+ipcMain.handle('export-vector-pdf', async (event, { name, html, widthPt, heightPt }) => {
+  if (event.sender !== win?.webContents || typeof name !== 'string' || typeof html !== 'string' ||
+      ![widthPt, heightPt].every(value => Number.isFinite(value) && value > 0)) throw Error('Invalid PDF export');
+  const result = await dialog.showSaveDialog(win, {
+    defaultPath: path.basename(name),
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  });
+  if (result.canceled) return false;
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ofmp-pdf-'));
+  const file = path.join(directory, 'map.html');
+  let printWindow;
+  try {
+    await fs.writeFile(file, html);
+    printWindow = new BrowserWindow({
+      show: false,
+      webPreferences: { sandbox: true, javascript: false, backgroundThrottling: false },
+    });
+    await printWindow.loadFile(file);
+    const pdf = await printWindow.webContents.printToPDF({
+      pageSize: { width: widthPt / 72, height: heightPt / 72 },
+      printBackground: true,
+      preferCSSPageSize: true,
+    });
+    await atomicWrite(result.filePath, pdf);
+    return true;
+  } finally {
+    printWindow?.destroy();
+    await fs.unlink(file).catch(() => {});
+    await fs.rmdir(directory).catch(() => {});
+  }
 });
 ipcMain.handle('save-project', async (_, { name, data, saveAs }) => {
   if (typeof name !== 'string' || typeof data !== 'string') throw Error('项目数据无效');
@@ -311,6 +347,10 @@ ipcMain.handle('clipboard-image', () => {
   return image.isEmpty() ? null : image.toDataURL();
 });
 ipcMain.handle('decode-geotiff', (_, data, mode) => require('./geotiff.cjs').decodeGeoTIFF(data, mode));
+ipcMain.handle('raster-preview', (_, data) => require('./geotiff.cjs').previewRaster(data));
+ipcMain.handle('raster-source-open', (event, data, format) => require('./geotiff.cjs').openRasterSource(event.sender, data, format));
+ipcMain.handle('raster-source-close', (event, id) => require('./geotiff.cjs').closeRasterSource(event.sender, id));
+ipcMain.handle('raster-window-read', (event, id, window) => require('./geotiff.cjs').readRasterWindow(event.sender, id, window));
 ipcMain.handle('archive-properties', (_, id, descriptors) => {
   if (!Array.isArray(descriptors) || descriptors.length > 64) throw Error('存档属性索引无效');
   return planetArchive.readProperties(id, descriptors);

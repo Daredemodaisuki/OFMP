@@ -16,31 +16,27 @@ function projectState(project) {
   }
   return state;
 }
-// NOTE: both register/unregister walk `window.ids`, which are the live node
-// arrays returned by `rings(feature)` — not a snapshot taken when the window was
-// built. If a handle's `feature.nodes` array is replaced (e.g. separateLineNodes
-// or a layered-runtime handle swap), unregister can miss ids that were
-// registered from the old array, leaving this window in `state.owners` under
-// those ids. That is tolerated: updateNodeWindows drops any window still
-// registered on a node that no longer exists, and doing so is idempotent. A
-// complete fix would store `registeredIds` per window and unregister from that
-// snapshot. See docs/DATA-STRUCTURE-REFACTOR.md §9.3.
-function unregister(state, window) {
-  if (!window || window.feature.extensions?.svgSource) return;
-  for (const ids of window.ids)
-    for (const id of ids) {
+function unregister(window) {
+  if (!window.ownedIds) return;
+  const state = projectState(window.project);
+  if (window.revision === state.ordinaryRevision) {
+    for (const id of window.ownedIds) {
       const owners = state.owners.get(id);
       owners?.delete(window);
       if (owners?.size === 0) state.owners.delete(id);
     }
+  }
+  window.ownedIds = null;
 }
 function register(state, window) {
   if (window.feature.extensions?.svgSource) return;
-  for (const ids of window.ids)
-    for (const id of ids) {
-      if (!state.owners.has(id)) state.owners.set(id, new Set());
-      state.owners.get(id).add(window);
-    }
+  // Editors can splice a node chain while this window is still registered.
+  // Unregister the IDs actually added to the ownership index.
+  window.ownedIds = window.ids.length === 1 ? window.ids[0].slice() : window.ids.flat();
+  for (const id of window.ownedIds) {
+    if (!state.owners.has(id)) state.owners.set(id, new Set());
+    state.owners.get(id).add(window);
+  }
 }
 const intersects = (a, b) => !b || !(a.x2 < b.x || a.x > b.x2 || a.y2 < b.y || a.y > b.y2);
 const distance = (q, b) => Math.hypot(Math.max(b.x - q.x, 0, q.x - b.x2), Math.max(b.y - q.y, 0, q.y - b.y2));
@@ -73,7 +69,9 @@ class NodeWindow {
   nativePath(ring) {
     return this.nativePaths[ring] ??= nativePreparePathWindow(this.ids[ring], this.project.nodes, this.closed || ring > 0);
   }
-  disposeNativePaths() {
+  disposeNativeIndexes() {
+    nativeDisposeSegments(this.nativeSegments);
+    this.nativeSegments = null;
     this.nativePaths.forEach(nativeDisposePathWindow);
     this.nativePaths.length = 0;
   }
@@ -111,22 +109,17 @@ class NodeWindow {
     }
   }
   update(ids) {
-    nativeDisposeSegments(this.nativeSegments);
-    this.nativeSegments = null;
-    this.disposeNativePaths();
+    this.disposeNativeIndexes();
     for (const id of ids) {
-      let position = this.positions.get(id);
-      if (!position) {
-        for (let ring = 0; ring < this.ids.length; ring++) {
-          const index = this.ids[ring].indexOf(id);
-          if (index >= 0) {
-            position = { ring, index };
-            this.positions.set(id, position);
-            break;
-          }
-        }
+      let positions = this.positions.get(id);
+      if (!positions) {
+        positions = [];
+        for (const [ring, nodes] of this.ids.entries())
+          for (let index = nodes.indexOf(id); index >= 0; index = nodes.indexOf(id, index + 1))
+            positions.push({ ring, index });
+        if (positions.length) this.positions.set(id, positions);
       }
-      if (!position) continue;
+      if (!positions.length) continue;
       const update = (node, index) => {
         if (!node || index < node.start || index >= node.end) return;
         if (node.left) {
@@ -135,10 +128,11 @@ class NodeWindow {
         }
         this.bounds(node);
       };
-      update(this.roots[position.ring], position.index);
-      if (position.index) update(this.roots[position.ring], position.index - 1);
-      else if (this.closed || position.ring > 0)
-        update(this.roots[position.ring], this.ids[position.ring].length - 1);
+      for (const { ring, index } of positions) {
+        update(this.roots[ring], index);
+        if (index) update(this.roots[ring], index - 1);
+        else if (this.closed || ring > 0) update(this.roots[ring], this.ids[ring].length - 1);
+      }
     }
   }
   visible(box, pixelSize = 0) {
@@ -218,7 +212,6 @@ class NodeWindow {
       }
     };
     this.roots.forEach(visit);
-    if (best) this.positions.set(best.id, { ring: best.ring, index: best.index });
     return best;
   }
   nearestMatchingNode(q, radius, exclude = null, endpointsOnly = false) {
@@ -237,7 +230,6 @@ class NodeWindow {
       }
     };
     this.roots.forEach(visit);
-    if (best) this.positions.set(best.id,{ring:best.ring,index:best.index});
     return best;
   }
   nearestSegment(q, radius = Infinity) {
@@ -351,8 +343,12 @@ export function nodeWindow(project, feature) {
     entry.ids.some((ids, i) => ids !== currentRings[i]) ||
     entry.lengths.some((length, i) => length !== currentRings[i]?.length)
   ) {
-    if (entry?.project === project && entry.revision === revision) unregister(state, entry);
-    entry?.disposeNativePaths();
+    if (entry) {
+      // The same feature may have been indexed through a viewport project.
+      // Deregister it from the project that originally indexed it.
+      unregister(entry);
+      entry.disposeNativeIndexes();
+    }
     entry = new NodeWindow(project, feature);
     entry.revision = revision;
     cache.set(feature, entry);
@@ -361,41 +357,32 @@ export function nodeWindow(project, feature) {
   return entry;
 }
 export function updateNodeWindows(project, ids) {
+  const removed = ids.filter(id => !Object.hasOwn(project.nodes, id));
+  if (removed.length) forgetNodeWindows(project, [], removed);
   const state = projectState(project), affected = new Set();
   for (const id of ids)
     for (const window of state.owners.get(id) || []) affected.add(window);
-  if (!affected.size) return;
-  // Undo replaces the live feature handle while the old window can stay
-  // registered against a node that no longer exists. Any window still owning a
-  // removed node is stale: drop it instead of rebuilding it from a dead chain.
-  // This also reclaims owner entries that unregister missed after a live node
-  // array replacement; repeated calls are safe. See
-  // docs/DATA-STRUCTURE-REFACTOR.md §9.3.
-  const stale = new Set();
-  for (const id of ids)
-    if (!Object.hasOwn(project.nodes, id))
-      for (const window of state.owners.get(id) || []) stale.add(window);
   for (const window of affected) {
-    if (stale.has(window)) {
-      unregister(state, window);
-      if (cache.get(window.feature) === window) cache.delete(window.feature);
-      window.disposeNativePaths();
-      continue;
-    }
     // A local edit can replace node chains as well as coordinates. Rebuild
     // that window before reading deleted nodes from its former chain.
     const current = nodeWindow(project, window.feature);
     if (current === window) current.update(ids);
   }
 }
-export function forgetNodeWindows(project, features) {
+export function forgetNodeWindows(project, features, removedNodes = []) {
   const state = projectState(project);
-  for (const feature of features) {
-    const entry = cache.get(feature);
-    if (entry?.project !== project) continue;
-    unregister(state, entry);
-    entry.disposeNativePaths();
-    cache.delete(feature);
+  const windows = new Set(features.map(feature => cache.get(feature)));
+  // Smart-road views can index a temporary copy of a carriageway. Its
+  // identity differs from the saved feature in the history patch.
+  for (const id of removedNodes) {
+    for (const entry of state.owners.get(id) || []) windows.add(entry);
+    state.owners.delete(id);
+  }
+  for (const entry of windows) {
+    if (!entry) continue;
+    unregister(entry);
+    entry.disposeNativeIndexes();
+    if (cache.get(entry.feature) === entry) cache.delete(entry.feature);
   }
 }
 export function clearNodeWindows(project, { preserveSVG = false } = {}) {

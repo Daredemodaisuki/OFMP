@@ -4,7 +4,7 @@ import { locale } from './i18n.js';
 const sharedIcons = {
   add: 'touchAddSelection', draw: 'draw', engineering: 'engineering', box: 'box',
   more: 'more', undo: 'undo', redo: 'redo', finish: 'finish', close: 'cancel',
-  copy: 'copy', cut: 'cut', trash: 'deleteFeature', layers: 'changeLayer',
+  copy: 'copy', cut: 'cut', paste: 'paste', trash: 'deleteFeature', layers: 'changeLayer',
   up: 'raiseLevel', down: 'lowerLevel', measure: 'measure',
   lockDirection: 'lockDirection', snapOff: 'snapOff', insert: 'insert',
   reverse: 'reverse', connect: 'connect', disconnect: 'disconnect', deleteNodeTool: 'deleteNodeTool',
@@ -150,11 +150,7 @@ function configureCompactTool(panel) {
     }
 }
 
-export function installAndroidToolOptions(viewport, engineeringBar, closeTool, runEngineeringAction) {
-  const dock = document.createElement('section');
-  dock.className = 'android-tool-options android-floating-tools';
-  dock.setAttribute('role', 'toolbar');
-  dock.hidden = true;
+export function androidToolSettingsDialog() {
   const dialog = document.createElement('dialog');
   dialog.className = 'android-tool-settings';
   dialog.setAttribute('aria-label', '高级设置');
@@ -171,6 +167,15 @@ export function installAndroidToolOptions(viewport, engineeringBar, closeTool, r
     if (!backdropPress || !outside(event)) return;
     dialog.close();
   });
+  return { dialog, content };
+}
+
+export function installAndroidToolOptions(viewport, engineeringBar, closeTool, runEngineeringAction) {
+  const dock = document.createElement('section');
+  dock.className = 'android-tool-options android-floating-tools';
+  dock.setAttribute('role', 'toolbar');
+  dock.hidden = true;
+  const { dialog, content } = androidToolSettingsDialog();
   const settings = androidButton('androidToolSettings', '高级设置', 'settings', () => {
     if (!panel) return;
     content.replaceChildren(panel);
@@ -232,11 +237,13 @@ export function installAndroidToolOptions(viewport, engineeringBar, closeTool, r
     const engineering = panel?.dataset.panel === 'engineering';
     if (engineering) engineeringBar.querySelector('.engineering-actions').insertBefore(settings, engineeringBar.querySelector('#engineeringCancel'));
     else if (panel && !dialog.open) {
-      const canCollapse = panel.dataset.panel === 'fill' || panel.matches('.railway-platform') ||
-        (panel.matches('.railway-layout') && panel.querySelector('#turnoutNumber'));
+      const dense = panel.dataset.panel === 'fill' || !!panel.querySelector('#turnoutNumber');
+      dock.classList.toggle('android-dense-options', dense);
+      const canCollapse = dense || panel.matches('.railway-platform');
       dock.replaceChildren(panel, settings, ...(canCollapse ? [collapse] : []));
     }
     dock.hidden = !panel || engineering || dialog.open;
+    viewport.classList.toggle('android-options-visible', engineering ? !engineeringBar.hidden : !dock.hidden);
     mountPlatformLocks();
     settings.hidden = !panel || panel.id === 'simplifyDialog' || !!panel.querySelector('#railwayLayoutApply');
   }
@@ -258,6 +265,7 @@ export function installAndroidToolOptions(viewport, engineeringBar, closeTool, r
       observer.disconnect();
       panel = null;
       dock.hidden = true;
+      viewport.classList.remove('android-options-visible');
       dock.replaceChildren();
       lockDock.hidden = true;
       lockDock.replaceChildren();
@@ -266,7 +274,8 @@ export function installAndroidToolOptions(viewport, engineeringBar, closeTool, r
       queueMicrotask(() => { if (!panel && dialog.open) dialog.close(); });
     },
     mount(container) {
-      const active = container.querySelector(':scope > :is([data-panel=engineering], [data-panel=railway], [data-panel=fill], [data-panel=junction], [data-panel=side-range], .geometry-tool-form)');
+      const active = Array.from(container.children).find((child) =>
+        child.matches('[data-panel=engineering], [data-panel=railway], [data-panel=fill], [data-panel=junction], [data-panel=side-range], .geometry-tool-form'));
       if (!active) return;
       const key = active.dataset.panel || active.id;
       const title = active.querySelector('h3')?.textContent || ({ fill: '填充', 'side-range': '辅路区段' })[key] || '工具';
@@ -318,6 +327,7 @@ export function installAndroidToolbar(bar, { run, closeDrawers, closeActiveTool,
     activePopup.panel.hidden = true;
     activePopup.panel.removeAttribute('data-mobile-open');
     activePopup.trigger.setAttribute('aria-expanded', 'false');
+    viewport.classList.remove('android-tool-sheet-open');
     activePopup = null;
     return true;
   };
@@ -328,6 +338,7 @@ export function installAndroidToolbar(bar, { run, closeDrawers, closeActiveTool,
     panel.hidden = false;
     panel.dataset.mobileOpen = '';
     if (panel.classList.contains('android-tool-sheet')) {
+      viewport.classList.add('android-tool-sheet-open');
       const viewportBounds = viewport.getBoundingClientRect();
       const bounds = trigger.getBoundingClientRect();
       const half = panel.offsetWidth / 2;
@@ -371,7 +382,7 @@ export function installAndroidToolbar(bar, { run, closeDrawers, closeActiveTool,
     primary.append(trigger);
     viewport.append(panel);
   }
-  for (const selector of ['#engineeringTool', '#fillTool']) {
+  for (const selector of ['#engineeringTool', '#sketchTool', '#fillTool']) {
     const control = get(selector);
     primary.append(control);
     control.addEventListener('click', closeDrawers);
@@ -469,7 +480,7 @@ function installGroupGesture(trigger, panel, open, close) {
   }, true);
 }
 export function installAndroidSelectPicker() {
-  const enabledSelect = target => target.closest?.('select:not([disabled], [multiple])');
+  const enabledSelect = target => target.closest?.('select:not([disabled]):not([multiple])');
   // Keep the native form control for validation, keyboard navigation and the
   // existing input/change handlers. Touch opens the same in-app picker even
   // on WebViews without CSS customizable-select support.

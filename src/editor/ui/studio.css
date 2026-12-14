@@ -65,7 +65,7 @@ main > footer {
 .layers > .layer-browser {
   grid-row: 5;
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
 }
@@ -115,8 +115,7 @@ main > footer {
 .layers .layer-tabs button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
+
   width: 100%;
   min-height: 28px;
   padding: 5px 6px;
@@ -126,12 +125,12 @@ main > footer {
   color: #aec0c8;
   font-size: 11px;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 .layers .layer-tabs button[aria-pressed='true'] {
   background: #2b4744;
   color: #e0fff0;
 }
-.layers .layer-tabs em,
 .layers .layer-filter em {
   color: #738c99;
   font-style: normal;
@@ -855,6 +854,16 @@ body.planet-overview #map {
 }
 .layer.reorder-after::after {
   bottom: 0;
+}
+.layer[data-reference-layer] > .swatch { touch-action: none; cursor: grab; }
+.layer[data-reference-layer] > .layer-name { touch-action: manipulation; user-select: none; }
+.layers .layer > input.reference-layer-name-editor {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  padding: 2px 4px;
+  cursor: text;
+  user-select: text;
 }
 .layer-index {
   user-select: text;
