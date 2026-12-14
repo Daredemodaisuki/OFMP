@@ -6555,11 +6555,14 @@ function chooseLayer(id, action) {
       bridgeSelection = null;
       if (['line', 'polygon', 'point'].includes(tool)) setTool(category(id).geometry);
     }
+    // Relation overlays read project.extensions.layers during render(), while
+    // ordinary features read the in-memory hidden/locked sets. Persist the
+    // layer state before rendering so both update in the same frame.
+    project.extensions.layers = { ...project.extensions.layers, hidden: [...hidden], locked: [...locked], viewOnly };
     invalidateScene();
     render();
     panels();
   } finally {
-    project.extensions.layers = { ...project.extensions.layers, hidden: [...hidden], locked: [...locked], viewOnly };
     dirty = true;
     contentRevision++;
   }
