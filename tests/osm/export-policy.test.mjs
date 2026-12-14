@@ -48,8 +48,38 @@ test('export reads only OSM entities and flattens native records', () => {
   assert.deepEqual(result.policy.assemblies, [{ id: road.id, exportPolicy: 'flatten' }]);
   assert.equal(result.policy.guides.length, 1);
   assert.equal(result.policy.guides[0].exportPolicy, 'skip');
-  assert.deepEqual(result.warnings, []);
+  assert.equal(result.entities.nodes[road.nodes[0]], undefined, 'unreferenced smart-road axis nodes are dropped');
+  assert.deepEqual(result.warnings, [{ code: 'unused-node', count: 2 }]);
   assert.equal(JSON.stringify(project), before, 'export does not mutate the project');
+});
+
+test('unused local nodes are dropped while imported, tagged and relation nodes survive', () => {
+  const project = createProject();
+  project.nodes['local-unused'] = { x: 1, y: 1 };
+  const point = addFeature(project, 'custom_point', [{ x: 2, y: 2 }], { tags: { name: '保留' } });
+  project.nodes['imported-unused'] = { x: 3, y: 3, oid: 42 };
+
+  const result = exportOsmEntities(project);
+  assert.equal(result.entities.nodes['local-unused'], undefined);
+  assert.ok(result.entities.nodes[point.nodes[0]], 'tagged node survives');
+  assert.ok(result.entities.nodes['imported-unused'], 'imported node with oid survives');
+  assert.deepEqual(result.warnings, [{ code: 'unused-node', count: 1 }]);
+});
+
+test('relation node members are protected from unused-node cleanup', () => {
+  const project = createProject();
+  project.nodes['member-node'] = { x: 4, y: 4 };
+  project.relations.push({
+    id: 'relation-1',
+    type: 'multipolygon',
+    members: [{ type: 'node', ref: 'member-node', role: 'label' }],
+    tags: { type: 'multipolygon' },
+  });
+
+  const result = exportOsmEntities(project);
+  assert.ok(result.entities.nodes['member-node']);
+  assert.ok(result.entities.relations['relation-1']);
+  assert.equal(result.warnings.some((item) => item.code === 'unused-node'), false);
 });
 
 test('a skipped text keeps an anchor that a way still references', () => {

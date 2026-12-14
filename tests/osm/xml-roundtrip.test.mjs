@@ -158,6 +158,49 @@ test('nodes without tags still keep their oid and negative ids round-trip', () =
   assert.match(result.xml, /<way id="-3" /);
 });
 
+test('coincident untagged nodes merge and redirect way and relation references', () => {
+  const xml = `<osm version="0.6">
+    <bounds minlat="30" minlon="110" maxlat="30.01" maxlon="110.02"/>
+    <node id="1" lat="30" lon="110"/>
+    <node id="2" lat="30" lon="110"/>
+    <node id="3" lat="30" lon="110.01"/>
+    <node id="4" lat="30.01" lon="110"><tag k="name" v="tagged a"/></node>
+    <node id="5" lat="30.01" lon="110"><tag k="name" v="tagged b"/></node>
+    <way id="10"><nd ref="1"/><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/></way>
+    <relation id="20">
+      <member type="node" ref="2" role="label"/>
+      <tag k="type" v="boundary"/>
+      <tag k="boundary" v="administrative"/>
+    </relation>
+  </osm>`;
+  const { project } = importOsmXml(xml);
+  const result = exportOsmXml(project, BOUNDS);
+
+  assert.match(result.xml, /<node id="1" /);
+  assert.doesNotMatch(result.xml, /<node id="2" /);
+  assert.match(result.xml, /<node id="4" /);
+  assert.match(result.xml, /<node id="5" /, 'tagged nodes are never merged');
+  assert.deepEqual(result.warnings, [{ code: 'duplicate-node-coordinates', count: 1 }]);
+
+  const { dataset } = parseOsmXml(result.xml);
+  assert.deepEqual([...dataset.ways.get(10).nodes].map(String), ['1', '3']);
+  const member = [...dataset.relations.values()][0].members[0];
+  assert.equal(member.ref, 1, 'relation node member is redirected to the survivor');
+});
+
+test('an imported untagged unreferenced node keeps its oid on export', () => {
+  const xml = `<osm version="0.6">
+    <node id="7" lat="30" lon="110"/>
+    <node id="8" lat="30.001" lon="110.001"/>
+    <node id="9" lat="30.001" lon="110.002"/>
+    <way id="10"><nd ref="8"/><nd ref="9"/><tag k="highway" v="path"/></way>
+  </osm>`;
+  const { project } = importOsmXml(xml);
+  const result = exportOsmXml(project, BOUNDS);
+  assert.match(result.xml, /<node id="7" lat="30" lon="110"/);
+  assert.equal(result.warnings.some((item) => item.code === 'unused-node'), false);
+});
+
 test('an administrative boundary that only has admin_centre still associates its place', () => {
   const xml = `<osm version="0.6">
     <node id="1" lat="30" lon="110"><tag k="place" v="city"/><tag k="name" v="上秦区"/></node>
@@ -287,7 +330,8 @@ test('a polygon with holes exports as a multipolygon relation and reimports its 
     topLeft: { lon: 10, lat: 10 },
     bottomRight: { lon: 10.01, lat: 9.99 },
   });
-  assert.deepEqual(result.stats, { nodes: 10, ways: 2, relations: 1 });
+  // 显式首尾点的外环与内环各合并一对重合节点。
+  assert.deepEqual(result.stats, { nodes: 8, ways: 2, relations: 1 });
   assert.match(result.xml, /<tag k="type" v="multipolygon"\/>/);
   assert.match(result.xml, /role="inner"/);
 

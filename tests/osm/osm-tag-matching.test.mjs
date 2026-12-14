@@ -73,6 +73,12 @@ test('closed railway platforms import as polygons, open ones stay lines', () => 
   assert.equal(open.category, 'custom_line');
 });
 
+test('common land use tags map to their native categories', () => {
+  assert.equal(polygon({ landuse: 'residential' }), 'residential');
+  assert.equal(polygon({ landuse: 'industrial' }), 'industrial');
+  assert.equal(polygon({ leisure: 'park' }), 'park');
+});
+
 test('multipolygon relations derive their area layer from the relation tags', () => {
   const relation = (tags) => ({ type: 'multipolygon', tags: { type: 'multipolygon', ...tags } });
   assert.equal(relationAreaCategory(relation({ natural: 'wood' })), 'wood');

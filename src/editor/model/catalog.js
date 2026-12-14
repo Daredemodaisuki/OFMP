@@ -186,10 +186,10 @@ export const BASE_CATEGORIES = [
   {id: "bridge_area", name: "独立桥梁面", osm: {man_made: "bridge"}, group: "建筑", geometry: "polygon", order: 46},
   {id: "platform_area", name: "站台", osm: {railway: "platform"}, group: "建筑", geometry: "polygon", order: 47},
 
-  {id: "residential", name: "住宅用地", group: "用地", geometry: "polygon", order: 10},
+  {id: "residential", name: "住宅用地", osm: {landuse: "residential"}, group: "用地", geometry: "polygon", order: 10},
   {id: "commercial", name: "商业用地", osm: {landuse: "commercial"}, group: "用地", geometry: "polygon", order: 10},
   {id: "retail", name: "零售用地", osm: {landuse: "retail"}, group: "用地", geometry: "polygon", order: 10},
-  {id: "industrial", name: "工业用地", group: "用地", geometry: "polygon", order: 10},
+  {id: "industrial", name: "工业用地", osm: {landuse: "industrial"}, group: "用地", geometry: "polygon", order: 10},
   {id: "hospital_area", name: "医院", osm: {amenity: "hospital"}, group: "用地", geometry: "polygon", order: 10},
   {id: "university", name: "大学", osm: {amenity: "university"}, group: "用地", geometry: "polygon", order: 10},
   {id: "education", name: "学校", osm: {amenity:"school"}, group: "用地", geometry: "polygon", order: 10},
@@ -206,7 +206,7 @@ export const BASE_CATEGORIES = [
   {id: "storage", name: "储存用地", osm: {landuse: "storage"}, group: "用地", geometry: "polygon", order: 10},
   {id: "garages", name: "车库用地", osm: {landuse: "garages"}, group: "用地", geometry: "polygon", order: 10},
 
-  {id: "park", name: "绿地", group: "用地", geometry: "polygon", order: 10},
+  {id: "park", name: "绿地", osm: {leisure: "park"}, group: "用地", geometry: "polygon", order: 10},
   {id: "plaza", name: "广场", osm: {highway: "pedestrian", area: "yes"}, group: "用地", geometry: "polygon", order: 11},
   {id: "garden", name: "花园", osm: {leisure: "garden"}, group: "用地", geometry: "polygon", order: 10},
   {id: "playground", name: "游乐场", osm: {leisure: "playground"}, group: "用地", geometry: "polygon", order: 10},
