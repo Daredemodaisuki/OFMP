@@ -100,19 +100,23 @@ export function exportOsmEntities(project) {
 
   // Local assembly editing can leave behind untagged nodes that no way or
   // relation references (control points, stale contacts, removed track
-  // vertices). They carry no OSM meaning and JOSM reports them as unused/blank
-  // nodes. Drop only locally created nodes at the export boundary; tagged
-  // nodes, imported nodes carrying an oid, referenced nodes and text anchors
-  // always survive.
+  // vertices). They carry no OSM meaning and JOSM reports them as
+  // `type:node untagged -child`. Drop them at the export boundary. Nodes that
+  // already exist on the server (positive oid + version) must be explicitly
+  // deleted in the companion osmChange, otherwise they survive as orphan nodes
+  // on upload even though they are absent from the .osm snapshot.
   let dropped = 0;
+  const deletedNodes = [];
   for (const [id, node] of Object.entries(nodes)) {
-    const imported = node.oid !== undefined && node.oid !== null && Number.isFinite(Number(node.oid));
-    if (!protectedNodes.has(id) && !imported && !Object.keys(node.tags || {}).length) {
-      delete nodes[id];
-      dropped++;
-    }
+    if (protectedNodes.has(id) || Object.keys(node.tags || {}).length) continue;
+    const oid = Number(node.oid);
+    const version = Number(node.osm?.version);
+    if (Number.isFinite(oid) && oid > 0 && Number.isFinite(version) && version >= 1)
+      deletedNodes.push({ id: oid, version });
+    delete nodes[id];
+    dropped++;
   }
   if (dropped) warnings.push({ code: 'unused-node', count: dropped });
 
-  return { entities: { nodes, ways, relations }, policy, warnings };
+  return { entities: { nodes, ways, relations }, policy, warnings, deletedNodes };
 }

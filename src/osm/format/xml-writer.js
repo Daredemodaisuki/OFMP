@@ -154,25 +154,23 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
   for (const [id, way] of Object.entries(entities.ways || {})) assign('way', id, way.oid);
   for (const [id, relation] of Object.entries(entities.relations || {})) assign('relation', id, relation.oid);
 
-  const nodeMarkup = Object.entries(entities.nodes || {})
+  const nodeRecords = Object.entries(entities.nodes || {})
     .map(([id, node]) => ({ id, node, xmlId: ids.node.get(id) }))
     .sort((a, b) => a.xmlId - b.xmlId)
     .map(({ id, node, xmlId }) => {
       const point = geo.toGeo(node.x, node.y);
-      const attributes = [
-        `id="${xmlId}"`,
-        `lat="${formatNumber(point.lat)}"`,
-        `lon="${formatNumber(point.lon)}"`,
-        metaAttributes(node.osm),
-      ];
-      const tags = tagMarkup(node.tags);
-      return tags
-        ? `  <node ${attributes.join(' ')}>\n${tags}  </node>\n`
-        : `  <node ${attributes.join(' ')}/>\n`;
-    })
-    .join('');
+      return {
+        kind: 'node', id, xmlId, osm: node.osm, tags: node.tags,
+        attributes: [
+          `id="${xmlId}"`,
+          `lat="${formatNumber(point.lat)}"`,
+          `lon="${formatNumber(point.lon)}"`,
+          metaAttributes(node.osm),
+        ],
+      };
+    });
 
-  const wayMarkup = Object.entries(entities.ways || {}).map(([id, way]) => ({
+  const wayRecords = Object.entries(entities.ways || {}).map(([id, way]) => ({
       id, xmlId: ids.way.get(id), nodes: way.nodes || [], tags: way.tags || {}, osm: way.osm,
       closed: way.closed,
     }))
@@ -187,20 +185,16 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
         if (refs.length && ref === refs[refs.length - 1]) continue;
         refs.push(ref);
       }
-      if (!refs.length) return '';
+      if (!refs.length) return null;
       // Area ways must be explicitly closed in OSM. Drawn areas and holes store
       // the closing edge implicitly, so repeat the first node here instead of in
       // every feature producer.
       if (way.closed && refs.length > 2 && refs[0] !== refs[refs.length - 1]) refs.push(refs[0]);
-      const tags = tagMarkup(way.tags);
-      const nd = refs.map((ref) => `    <nd ref="${ref}"/>\n`).join('');
-      return tags
-        ? `  <way id="${way.xmlId}" ${metaAttributes(way.osm)}>\n${nd}${tags}  </way>\n`
-        : `  <way id="${way.xmlId}" ${metaAttributes(way.osm)}>\n${nd}  </way>\n`;
+      return { ...way, kind: 'way', refs };
     })
-    .join('');
+    .filter(Boolean);
 
-  const relationMarkup = Object.entries(entities.relations || {}).map(([id, relation]) => ({
+  const relationRecords = Object.entries(entities.relations || {}).map(([id, relation]) => ({
       id, xmlId: ids.relation.get(id), tags: relation.tags || {}, members: relation.members || [], osm: relation.osm,
     }))
     .sort((a, b) => a.xmlId - b.xmlId)
@@ -213,23 +207,80 @@ export function exportOsmXml(project, { topLeft, bottomRight } = {}) {
           warnings.push({ code: 'missing-member', relation: relation.id, member });
           continue;
         }
-        members.push(`    <member type="${member.type}" ref="${ref}" role="${escapeXml(member.role || '')}"/>\n`);
+        members.push({ type: member.type, ref, role: member.role || '' });
       }
-      if (!members.length) return '';
-      const tags = tagMarkup(relation.tags);
-      return `  <relation id="${relation.xmlId}" ${metaAttributes(relation.osm)}>\n${members.join('')}${tags}  </relation>\n`;
+      if (!members.length) return null;
+      return { ...relation, kind: 'relation', members };
     })
-    .join('');
+    .filter(Boolean);
+
+  const elementMarkup = (record, indent = '  ') => {
+    const inner = indent + '  ';
+    const tags = tagMarkup(record.tags, inner);
+    if (record.kind === 'node') {
+      return tags
+        ? `${indent}<node ${record.attributes.join(' ')}>\n${tags}${indent}</node>\n`
+        : `${indent}<node ${record.attributes.join(' ')}/>\n`;
+    }
+    if (record.kind === 'way') {
+      const nd = record.refs.map((ref) => `${inner}<nd ref="${ref}"/>\n`).join('');
+      return tags
+        ? `${indent}<way id="${record.xmlId}" ${metaAttributes(record.osm)}>\n${nd}${tags}${indent}</way>\n`
+        : `${indent}<way id="${record.xmlId}" ${metaAttributes(record.osm)}>\n${nd}${indent}</way>\n`;
+    }
+    const members = record.members
+      .map((m) => `${inner}<member type="${m.type}" ref="${m.ref}" role="${escapeXml(m.role)}"/>\n`).join('');
+    return `${indent}<relation id="${record.xmlId}" ${metaAttributes(record.osm)}>\n${members}${tags}${indent}</relation>\n`;
+  };
+
+  const nodeMarkup = nodeRecords.map((r) => elementMarkup(r)).join('');
+  const wayMarkup = wayRecords.map((r) => elementMarkup(r)).join('');
+  const relationMarkup = relationRecords.map((r) => elementMarkup(r)).join('');
 
   const bounds = `  <bounds minlat="${formatNumber(geo.south)}" minlon="${formatNumber(geo.west)}" maxlat="${formatNumber(geo.north)}" maxlon="${formatNumber(geo.east)}"/>\n`;
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="OFMP">\n${bounds}${nodeMarkup}${wayMarkup}${relationMarkup}</osm>\n`;
+
+  // `.osm` 是快照格式：JOSM 打开文件时把所有对象视为「原始未修改状态」，
+  // 上传只创建负 id 的新对象。若既有 way（正 oid）的几何被编辑成引用新建
+  // 节点，直接上传 .osm 会漏掉这些 way 的修改，导致新节点沦为无父项空白点、
+  // 铁路线仍是旧几何。因此同时产出 osmChange，显式列出新建与被修改的对象。
+  const all = [...nodeRecords, ...wayRecords, ...relationRecords];
+  const created = all.filter((r) => r.xmlId < 0);
+  const newRefs = new Set(created.map((r) => r.xmlId));
+  // 内部 id 引用的对象若为新建，则这个既有 way/relation 必然已被修改。
+  const referencedIds = (r) =>
+    r.kind === 'way' ? r.refs : r.kind === 'relation' ? r.members.map((m) => m.ref) : [];
+  const modified = all.filter((r) => r.xmlId > 0 && referencedIds(r).some((ref) => newRefs.has(ref)));
+  // osmChange 的 create 段必须先创建节点，再创建 way / relation。
+  const order = { node: 0, way: 1, relation: 2 };
+  created.sort((a, b) => order[a.kind] - order[b.kind] || a.xmlId - b.xmlId);
+  const createMarkup = created.map((r) => elementMarkup(r, '    ')).join('');
+  const modifyMarkup = modified.map((r) => {
+    if (!Number.isFinite(Number(r.osm?.version)) || Number(r.osm.version) < 1)
+      warnings.push({ code: 'missing-version-for-modify', kind: r.kind, id: r.xmlId });
+    return elementMarkup(r, '    ');
+  }).join('');
+  const deleteMarkup = (exported.deletedNodes || [])
+    .map((d) => `    <node id="${d.id}" version="${d.version}"/>\n`).join('');
+  const changesetXml = (created.length || modified.length || deleteMarkup)
+    ? `<?xml version="1.0" encoding="UTF-8"?>\n<osmChange version="0.6" generator="OFMP">\n`
+      + (createMarkup ? `  <create>\n${createMarkup}  </create>\n` : '')
+      + (modifyMarkup ? `  <modify>\n${modifyMarkup}  </modify>\n` : '')
+      + (deleteMarkup ? `  <delete>\n${deleteMarkup}  </delete>\n` : '')
+      + `</osmChange>\n`
+    : '';
+
   return {
     xml,
+    changesetXml,
     warnings,
     stats: {
-      nodes: Object.keys(entities.nodes || {}).length,
-      ways: Object.keys(entities.ways || {}).length,
-      relations: Object.keys(entities.relations || {}).length,
+      nodes: nodeRecords.length,
+      ways: wayRecords.length,
+      relations: relationRecords.length,
+      created: created.length,
+      modified: modified.length,
+      deleted: (exported.deletedNodes || []).length,
     },
   };
 }

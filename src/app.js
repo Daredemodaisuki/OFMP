@@ -7440,7 +7440,7 @@ function planetExportOptions() {
   select.addEventListener('change', update);
   update();
 }
-const OSM_EXPORT_NOTE = 'OSM 导出只写入 OSM 实体；对象样式、智能道路装配体、文字、底图和高程等 OFMP 私有数据不会保存，可能有信息损失。读入时的 oid 会尽量保留。';
+const OSM_EXPORT_NOTE = 'OSM 导出只写入 OSM 实体；对象样式、智能道路装配体、文字、底图和高程等 OFMP 私有数据不会保存，可能有信息损失。读入时的 oid 会尽量保留。\n上传说明：导出会同时生成 .osm 快照和 .osc 变更集。向服务器上传时请使用 .osc，并在 JOSM 中先下载/打开该区域现有数据，再叠加打开 .osc，确认新建、修改、删除标记后上传；不要单独打开 .osc，也不要在导出的 .osm 图层上叠加，否则既有道路与铁路线的改动会丢失，并留下无 tag 的孤立点。';
 function projectOsmExportBounds() {
   // Imported OSM projects keep the source bbox. Only that persisted reference
   // may fill the dialog; an unrelated previous export must never leak in.
@@ -7540,11 +7540,14 @@ async function exportMap(gallery) {
         const result = exportOsmXml(project, { topLeft, bottomRight });
         await update(60, '写出 OSM 文件');
         const ok = await saveFile(exportName + '.osm', result.xml, 'application/xml');
+        if (ok && result.changesetXml) {
+          await saveFile(exportName + '.osc', result.changesetXml, 'application/xml');
+        }
         if (ok) {
           $('exportDialog').close();
           notify(result.warnings.length
-            ? `OSM 已导出（非 OSM 数据可能丢失），${result.warnings.length} 条提示`
-            : 'OSM 已导出（非 OSM 数据可能丢失）');
+            ? `OSM 已导出（含 .osc 变更集），${result.warnings.length} 条提示；上传请用 .osc`
+            : 'OSM 已导出（含 .osc 变更集；上传请用 .osc，详见导出说明）');
         }
         return;
       }
