@@ -110,7 +110,7 @@ body :is(input[type='number'])::-webkit-outer-spin-button {
 #exportDialog .export-layer-list { padding:2px 12px 10px 32px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; }
 #exportDialog .export-layer-row { display:flex; align-items:center; gap:12px; min-width:0; }
 #exportDialog:has([data-export-width]) .export-layer-list { grid-template-columns:1fr; }
-#exportDialog .export-note { font-size:12px; opacity:.8; margin:12px 0; }
+#exportDialog .export-note { font-size:12px; opacity:.8; margin:12px 0; white-space:pre-line; }
 .workspace aside :is(h3, .section-heading), .advanced-panel h3 {
   font-size: var(--ui-heading-size);
   font-weight: 600;

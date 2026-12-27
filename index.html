@@ -231,7 +231,8 @@
         <label>右下角经度<input id="exportOsmEast" type="number" step="any" /></label>
         <label>右下角纬度<input id="exportOsmSouth" type="number" step="any" /></label>
       </div>
-      <p id="exportOsmNote" class="export-note" hidden>OSM 导出只写入 OSM 实体；对象样式、智能道路装配体、文字、底图和高程等 OFMP 私有数据不会保存，可能有信息损失。读入时的 oid 会尽量保留。</p>
+      <p id="exportOsmNote" class="export-note" hidden>OSM 导出只写入 OSM 实体；对象样式、智能道路装配体、文字、底图和高程等 OFMP 私有数据不会保存，可能有信息损失。读入时的 oid 会尽量保留。
+上传说明：导出会同时生成 .osm 快照和 .osc 变更集。向服务器上传时请使用 .osc，并在 JOSM 中先下载/打开该区域现有数据，再叠加打开 .osc，确认新建、修改、删除标记后上传；不要单独打开 .osc，也不要在导出的 .osm 图层上叠加，否则既有道路与铁路线的改动会丢失，并留下无 tag 的孤立点。</p>
       <button id="confirmExport" class="primary">导出文件</button>
     </dialog>
     <div id="toast" role="status"></div>
